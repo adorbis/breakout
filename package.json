@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "description": "Breakout trader workspace \u2014 Trading Copilot module",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": {
     "node": ">=22.18"
   },

@@ -15,7 +15,7 @@ See [the architecture and plan](docs/architecture/BREAKOUT_ARCHITECTURE.md) for 
 - **Manual trading only.** There is no code that places, changes or cancels an order.
 - **Open source does not include market data.** Each installation needs its own right to the prices it uses. A broker's data may not be shown to other people.
 - **No proven edge yet.** TAKE is locked. Results so far are research.
-- **No licence file yet.** The owner has still to choose one; until then the code is not open source in law.
+- **Licence: MIT** ([LICENSE](LICENSE)). It covers Breakout's own code. Third-party material under `references/` keeps its own licence, and market data belongs to its providers.
 
 ## Trader application (Release 1)
 
