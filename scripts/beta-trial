@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Owner-only trial of the Breakout beta on this server, reachable from this
+# server only (127.0.0.1). Not a deployment: no Docker image, proxy, domain or
+# other application is touched, and Breakout has no order function to call.
+#   scripts/beta-trial setup     create the private folder, settings and owner login
+#   scripts/beta-trial start | stop | status
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+HOME_DIR="${BETA_HOME:-/docker/breakout-beta}"; PORT="${BETA_PORT:-8791}"; NODE="${BETA_NODE:-/docker/breakout/runtime/tooling/node/bin/node}"
+ENV_FILE="$HOME_DIR/beta.env"; PID_FILE="$HOME_DIR/beta.pid"; LOG="$HOME_DIR/beta.log"
+running() { [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null && tr '\0' ' ' <"/proc/$(cat "$PID_FILE")/cmdline" | grep -q "$ROOT/backend/src/server.ts"; }
+load() { [[ -f "$ENV_FILE" ]] || { echo "Run '$0 setup' first." >&2; exit 1; }; set -a; . "$ENV_FILE"; set +a; }
+case "${1:-}" in
+  setup)
+    [[ -f "$ENV_FILE" ]] && { echo "Already set up: $ENV_FILE"; exit 0; }
+    [[ -f "$ROOT/frontend/dist/index.html" ]] || { echo "Build first: npm run build" >&2; exit 1; }
+    umask 077; mkdir -p "$HOME_DIR/data"
+    cat >"$ENV_FILE" <<CFG
+BREAKOUT_ENV=staging
+BREAKOUT_HTTP_BIND=127.0.0.1
+BREAKOUT_HTTP_PORT=$PORT
+BREAKOUT_PUBLIC_ORIGIN=http://localhost:$PORT
+BREAKOUT_COOKIE_SECURE=false
+BREAKOUT_DB_PATH=$HOME_DIR/data/beta.db
+BREAKOUT_STATIC_DIR=$ROOT/frontend/dist
+BREAKOUT_REGISTRATION=closed
+BREAKOUT_MARKET_ENABLED=true
+BREAKOUT_MARKET_AUDIENCE=admin
+BREAKOUT_SECRET_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+# AI specialists: put the Adorbis key here (they stay off while it is empty).
+ADORBIS_API_KEY=
+# Live prices: filled in at start from Breakout's own OpenAlgo adapter.
+BETA_LIVE=true
+CFG
+    PW="$(head -c 15 /dev/urandom | base64 | tr '+/' 'xy')"; load
+    printf '%s\n' "$PW" | "$NODE" "$ROOT/backend/src/cli.ts" create-user owner --admin 2>/dev/null
+    printf '%s\n' "$PW" >"$HOME_DIR/owner-password.txt"
+    echo "Ready. Login name: owner. The password is in $HOME_DIR/owner-password.txt (only root can read it)." ;;
+  start)
+    running && { echo "Already running."; exit 0; }; load
+    if [[ "${BETA_LIVE:-}" == true ]] && command -v docker >/dev/null; then
+      A=breakout-openalgo-adapter-1; IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$A" 2>/dev/null || true)"
+      KEY="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$A" 2>/dev/null | sed -n 's/^ADAPTER_HMAC_KEY=//p' || true)"
+      if [[ -n "$IP" && -n "$KEY" ]]; then export MARKETDATA_ADAPTER_URL="http://$IP:8790" MARKETDATA_ADAPTER_HMAC_KEY="$KEY" MARKETDATA_TIMEOUT_MS=5000; else echo "No live price adapter found; starting with daily data only."; fi
+    fi
+    cd "$HOME_DIR"; umask 077; setsid nohup "$NODE" "$ROOT/backend/src/server.ts" >>"$LOG" 2>&1 </dev/null & echo $! >"$PID_FILE"
+    for _ in $(seq 40); do curl -fs "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && running && { echo "Running on http://localhost:$PORT (this server only)."; exit 0; }; sleep 0.25; done
+    echo "It did not start. See $LOG" >&2; exit 1 ;;
+  stop) if running; then kill "$(cat "$PID_FILE")"; rm -f "$PID_FILE"; echo "Stopped."; else echo "Not running."; fi ;;
+  status) if running; then echo "Running on http://localhost:$PORT"; else echo "Not running."; fi ;;
+  *) sed -n '2,8p' "$0"; exit 2 ;;
+esac

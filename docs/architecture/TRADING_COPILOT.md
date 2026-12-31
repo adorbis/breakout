@@ -1,5 +1,7 @@
 # Trading Copilot — Release 1 architecture
 
+> Superseded in part on 30 December 2026: TradeOS is no longer Breakout's decision authority and Adorbis is preferred, not required. See [BREAKOUT_ARCHITECTURE.md](BREAKOUT_ARCHITECTURE.md). The rest is kept as the Release 1 record.
+
 **Status:** implemented and tested against a mock gateway. The live gateway has not been verified yet, because the dedicated Breakout Adorbis key is not provisioned. Not deployed.
 
 ## Boundary

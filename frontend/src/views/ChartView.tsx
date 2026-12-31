@@ -20,6 +20,7 @@ export const ChartView: FC<{
 }> = ({ prefs, savePrefs, focus, pick }) => {
   const [panes, setPanes] = useState<Pane[]>(() => {
     const p = prefs.chart_panes.length ? [...prefs.chart_panes] : [{ ...FALLBACK[0]!, interval: prefs.chart_interval }];
+    if (focus) p[0] = { ...p[0]!, exchange: focus.exchange, symbol: focus.symbol }; // no first request for a stock that is about to be replaced
     while (p.length < 4) p.push({ ...FALLBACK[p.length]!, interval: prefs.chart_interval });
     return p;
   });

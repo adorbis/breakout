@@ -176,21 +176,21 @@ test("06 model selection reaches the gateway; unknown models are refused", async
   assert.equal((await getConv(a, conv.id)).conversation.model, "adorbis/writing");
   assert.equal((await chat(a, conv.id, "hi", { model: "gpt-imaginary" })).status, 400);
   const cfg = await (await api(a, "/config")).json();
-  assert.deepEqual(cfg.models.map((m: any) => m.id), ["adorbis/quick", "adorbis/writing", "adorbis/coder", "adorbis/auto"]);
+  assert.deepEqual(cfg.models.map((m: any) => m.id), ["adorbis/quick", "adorbis/writing", "adorbis/code", "adorbis/auto"]);
   assert.equal(cfg.models.find((m: any) => m.id === "adorbis/writing").status, "verified");
-  assert.equal(cfg.models.find((m: any) => m.id === "adorbis/coder").status, "unverified");
-  assert.match(cfg.models.find((m: any) => m.id === "adorbis/auto").note, /not dynamic routing/i);
+  assert.equal(cfg.models.find((m: any) => m.id === "adorbis/code").status, "unverified");
+  assert.match(cfg.models.find((m: any) => m.id === "adorbis/auto").note, /alias/i);
 });
 
 test("06b model rejected by the gateway is marked unavailable", async () => {
   const a = await login("alice");
   const conv = await newConversation(a);
-  const { events } = await readEvents(await chat(a, conv.id, "[[badmodel]]", { model: "adorbis/coder" }));
+  const { events } = await readEvents(await chat(a, conv.id, "[[badmodel]]", { model: "adorbis/code" }));
   assert.match(events.find((e) => e.type === "error")!.errorText, /not available/);
   await settle();
   const cfg = await (await api(a, "/config")).json();
-  assert.equal(cfg.models.find((m: any) => m.id === "adorbis/coder").status, "unavailable");
-  assert.equal((await chat(a, conv.id, "again", { model: "adorbis/coder" })).status, 400);
+  assert.equal(cfg.models.find((m: any) => m.id === "adorbis/code").status, "unavailable");
+  assert.equal((await chat(a, conv.id, "again", { model: "adorbis/code" })).status, 400);
 });
 
 test("07+08 persistence and resume use server-side history", async () => {
@@ -233,7 +233,7 @@ test("10 client-supplied tools, system prompt and forged history are ignored", a
   assert.equal(req.tools, undefined, "no tools sent to the model");
   assert.ok(!JSON.stringify(req.messages).includes("Say ENTER"));
   assert.ok(!JSON.stringify(req.messages).includes("TradeOS says ENTER"));
-  assert.match(req.messages[0].content, /TradeOS is the only trading decision authority/);
+  assert.match(req.messages[0].content, /Breakout's deterministic validation engine is the only trading decision authority/);
 });
 
 test("10b a model tool call for an unregistered tool is not executed", async () => {
@@ -311,6 +311,11 @@ test("18 malformed gateway stream is handled without crashing", async () => {
   assert.equal((await api(a, "/me")).status, 200, "server still healthy");
 });
 
+test("18b the buy/sell filter: an instruction is neither streamed nor stored, and hidden reasoning is not shown", async () => {
+  const a = await login("alice"), conv = await newConversation(a); const { events } = await readEvents(await chat(a, conv.id, "[[advice]]")); const sent = JSON.stringify(events), kept = JSON.stringify((await getConv(a, conv.id)).messages);
+  for (const [n, t] of [["sent", sent], ["kept", kept]] as const) { const said = t.replace("[[advice]]", ""); assert.match(said, /2450|The close was/, n); assert.match(said, /Breakout stopped this answer/, n); assert.doesNotMatch(said, /RELIANCE now|2600|uld bu/, n); }
+  const c2 = await newConversation(a), r = JSON.stringify((await readEvents(await chat(a, c2.id, "[[reasoning]]"))).events) + JSON.stringify((await getConv(a, c2.id)).messages); assert.match(r, /The close was/); assert.doesNotMatch(r, /they should buy/);
+});
 test("19 refresh during streaming keeps the partial turn; after streaming keeps the full turn", async () => {
   const a = await login("alice");
   const conv = await newConversation(a);

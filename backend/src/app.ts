@@ -4,12 +4,15 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
 import { z } from "zod";
-import { streamText, convertToModelMessages, createUIMessageStreamResponse, type UIMessage, type UIMessageChunk } from "ai";
+import { streamText, convertToModelMessages, createUIMessageStreamResponse, type UIMessage, type UIMessageChunk, type TextStreamPart, type ToolSet } from "ai";
 import type { Config } from "./config.ts";
 import type { Store, MessageRow, MessageStatus } from "./db.ts";
+import { Beta, mountBeta, Secret, TERMS_VERSION, useResetLink } from "./beta.ts";
 import { createAuth, type AppEnv } from "./auth.ts";
 import { RateLimiter } from "./ratelimit.ts";
-import { classifyGatewayError, TIMEOUT, type Gateway, type GatewayError } from "./gateway.ts";
+import { clientKey } from "./clientaddr.ts";
+import { publicIntegrations, seesOwnerData } from "./ownerdata.ts";
+import { TIMEOUT, type Gateway, type GatewayError } from "./gateway.ts";
 import { TradingContext, EXCHANGES, buildSystemPrompt } from "./policy.ts";
 import { TOOL_REGISTRY, enabledToolSet } from "./tools.ts";
 import { createTradeOS, type TradeOS } from "./tradeos.ts";
@@ -20,6 +23,16 @@ import { createAlertsPoller, type AlertsPoller } from "./alerts.ts";
 import { createMarketData, type MarketData } from "./marketdata.ts";
 import { mountFeatures, PASSWORD_MIN } from "./features.ts";
 import { log } from "./log.ts";
+import { MarketService } from "./market/service.ts";
+import { mountMarket } from "./market/routes.ts";
+import { mountIntel } from "./market/intel/routes.ts";
+import { TradeFilter } from "./tradefilter.ts";
+import { AiKeys, mountAiKeys } from "./aikeys.ts";
+import { Connectors, mountConnectors, mountOauth } from "./connectors.ts";
+import { Mcp, mountMcp } from "./mcp.ts";
+import { Reasoner } from "./market/intel/reason.ts";
+import { guidance } from "./market/intel/companion.ts";
+import { SKILL_IDS, marketEvidence, skillPrompt } from "./market/skills.ts";
 import { buildEvidence, renderEvidence, type Evidence } from "./copilot.ts";
 
 const MAX_USER_CHARS = 8000;
@@ -39,6 +52,7 @@ const ChatBody = z.object({
   }).optional(),
   model: z.string().min(1).max(100),
   context: TradingContext.nullable().optional(),
+  skill: z.enum(SKILL_IDS).optional(),
 });
 // Anything else the client sends (system, tools, callSettings, earlier
 // messages) is ignored: history and policy come from the server only.
@@ -62,7 +76,8 @@ const Register = z.object({
 }).strict();
 
 const VIEWS = ["dashboard", "market", "scanner", "watchlists", "chart", "analysis", "positions", "alerts", "copilot",
-  "notifications", "profile", "settings", "account", "admin", "research", "journal", "connections"] as const;
+  "notifications", "profile", "settings", "account", "admin", "research", "journal", "connections",
+  "opportunities", "warroom", "book", "performance", "sources", "aikey", "assistants"] as const;
 const INDICATORS = ["volume", "sma20", "sma50", "ema20", "vwap", "levels"] as const;
 const SymbolField = z.string().trim().toUpperCase().regex(/^[A-Z0-9][A-Z0-9&_.\- ]{0,39}$/, "symbol: letters, digits, & _ . - (max 40)");
 const WatchlistCreate = z.object({ name: z.string().trim().min(1).max(40) }).strict();
@@ -117,13 +132,21 @@ const MAX_ITEMS_PER_LIST = 100;
 type Metadata = { model?: string; status?: MessageStatus; createdAt?: string; usage?: unknown; finishReason?: string; error?: string;
   evidence?: { retrieved_at: string; partial: boolean; available: number; total: number } };
 
+/** The evidence an answer was given is stored with it, so it can be audited later. */
+function evidenceSummary(raw: string | null): Metadata["evidence"] {
+  if (!raw) return undefined;
+  const e = (JSON.parse(raw) as { evidence?: Evidence }).evidence; if (!e?.items) return undefined;
+  return { retrieved_at: e.retrieved_at, partial: e.partial, available: e.items.filter((i) => i.state === "available").length, total: e.items.length };
+}
+
 function toUIMessage(row: MessageRow): UIMessage<Metadata> {
   return {
     id: row.id,
     role: row.role,
     parts: JSON.parse(row.parts),
     metadata: { model: row.model ?? undefined, status: row.status, createdAt: row.created_at,
-      usage: row.usage ? JSON.parse(row.usage) : undefined, error: row.error ?? undefined },
+      usage: row.usage ? JSON.parse(row.usage) : undefined, error: row.error ?? undefined,
+      evidence: evidenceSummary(row.tool_calls) },
   };
 }
 
@@ -138,18 +161,20 @@ function titleFrom(text: string): string {
 }
 
 export function createApp(deps: {
-  cfg: Config; store: Store; gateway: Gateway; tradeos?: TradeOS; integrations?: Integrations;
-  bridge?: Bridge; alerts?: AlertsPoller; marketdata?: MarketData;
+  cfg: Config; store: Store; gateway: Gateway; aiFetch?: typeof fetch; tradeos?: TradeOS; integrations?: Integrations;
+  bridge?: Bridge; alerts?: AlertsPoller; marketdata?: MarketData; market?: MarketService;
 }) {
   const { cfg, store, gateway } = deps;
   const tradeos = deps.tradeos ?? createTradeOS(cfg);
   const bridge = deps.bridge ?? createBridge(cfg);
   const alerts = deps.alerts ?? createAlertsPoller(cfg, store);
   const marketdata = deps.marketdata ?? createMarketData(cfg);
+  const market = deps.market ?? new MarketService({ cfg, store, marketdata });
   const integrations = deps.integrations ?? createIntegrations({ cfg, tradeos, gateway, bridge, alerts, marketdata });
   const auth = createAuth(store, cfg);
   const chatLimiter = new RateLimiter(cfg.BREAKOUT_CHAT_RATE_PER_MIN);
   const loginLimiter = new RateLimiter(cfg.BREAKOUT_LOGIN_RATE_PER_MIN);
+  const beta = new Beta(store);
   const inFlight = new Set<string>();
 
   const app = new Hono<AppEnv>();
@@ -173,7 +198,7 @@ export function createApp(deps: {
 
   // --- auth -------------------------------------------------------------------
   app.post("/api/auth/login", async (c) => {
-    const ip = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
+    const ip = clientKey(c, cfg.BREAKOUT_TRUSTED_PROXY_HOPS);
     const wait = loginLimiter.take(`login:${ip}`);
     if (wait) return c.json(err("rate_limited", "Too many sign-in attempts. Try again shortly."), 429);
     const body = Login.safeParse(await c.req.json().catch(() => null));
@@ -185,20 +210,30 @@ export function createApp(deps: {
   });
   app.post("/api/auth/logout", (c) => { auth.logout(c); return c.json({ ok: true }); });
   app.post("/api/auth/register", async (c) => {
-    if (cfg.BREAKOUT_REGISTRATION !== "open") {
+    if (cfg.BREAKOUT_REGISTRATION === "closed") {
       return c.json(err("registration_closed", "Registration is by invitation during early access. Contact us to request an account."), 403);
     }
-    const ip = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
+    const ip = clientKey(c, cfg.BREAKOUT_TRUSTED_PROXY_HOPS);
     if (loginLimiter.take(`register:${ip}`)) return c.json(err("rate_limited", "Too many attempts. Try again shortly."), 429);
-    const body = Register.safeParse(await c.req.json().catch(() => null));
+    const raw = (await c.req.json().catch(() => null)) as Record<string, unknown> | null, { invite, accept_terms, ...rest } = raw ?? {};
+    const byInvite = cfg.BREAKOUT_REGISTRATION === "invite", code = byInvite ? Secret.safeParse(invite) : null, body = Register.safeParse(rest);
+    if (code && (!code.success || !beta.inviteOpen(code.data))) return c.json(err("invite_invalid", "This invitation has expired or was already used. Ask for a new one."), 403);
+    if (cfg.BREAKOUT_CONSENT_REQUIRED && accept_terms !== TERMS_VERSION) return c.json(err("consent_required", "Please read and accept the terms first."), 400);
     if (!body.success) {
       return c.json(err("bad_request", `Username: 3–64 letters, digits, _ . - ; password: at least ${PASSWORD_MIN} characters; email must be valid if given.`), 400);
     }
     const r = await auth.register(c, { username: body.data.username, password: body.data.password,
-      display_name: body.data.display_name ?? null, email: body.data.email ?? null });
+      display_name: body.data.display_name ?? null, email: body.data.email ?? null },
+      code?.success ? (create) => beta.redeem(code.data, create) : undefined);
     if (r === "taken") return c.json(err("conflict", "That username is taken."), 409);
+    if (r === "no_invite") return c.json(err("invite_invalid", "This invitation has expired or was already used. Ask for a new one."), 403);
+    if (cfg.BREAKOUT_CONSENT_REQUIRED) beta.accept(r.id);
     log.info("auth.register", { user: r.username });
     return c.json({ user: r }, 201);
+  });
+  app.post("/api/auth/reset", async (c) => {
+    if (loginLimiter.take(`reset:${clientKey(c, cfg.BREAKOUT_TRUSTED_PROXY_HOPS)}`)) return c.json(err("rate_limited", "Too many attempts. Try again shortly."), 429);
+    const r = await useResetLink(beta, await c.req.json().catch(() => null), PASSWORD_MIN); return c.json(r.body, r.status);
   });
   // Public contact / access-request form. Stored for administrators; nothing is emailed.
   const Contact = z.object({
@@ -206,7 +241,7 @@ export function createApp(deps: {
     topic: z.enum(["access", "product", "partnership", "support", "other"]), message: z.string().trim().min(10).max(2000),
   }).strict();
   app.post("/api/public/contact", async (c) => {
-    const ip = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
+    const ip = clientKey(c, cfg.BREAKOUT_TRUSTED_PROXY_HOPS);
     if (loginLimiter.take(`contact:${ip}`)) return c.json(err("rate_limited", "Too many messages. Try again shortly."), 429);
     const body = Contact.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json(err("bad_request", "Name, a valid email, a topic and a message of at least 10 characters are required."), 400);
@@ -217,20 +252,28 @@ export function createApp(deps: {
   // Public, unauthenticated product facts for the landing site. No data feeds.
   app.get("/api/public/info", (c) => c.json({
     registration: cfg.BREAKOUT_REGISTRATION,
+    terms_version: TERMS_VERSION,
+    terms_required: cfg.BREAKOUT_CONSENT_REQUIRED,
+    plans_public: cfg.BREAKOUT_PLANS_AUDIENCE === "all",
     release: "Release 1 — early access",
     read_only: true,
-    plans: [{ id: "early_access", name: "Early Access", price: null, note: "No payment is collected during early access." }],
+    plans: [{ id: "early_access", name: "Early Access", price: null, note: "Breakout is free. No payment is collected." }],
   }));
 
   const api = new Hono<AppEnv>();
   api.use("*", auth.requireUser);
+  const ai = new AiKeys(cfg, store, gateway, deps.aiFetch), connectors = new Connectors(cfg, store, beta);
+  mountBeta(api, { cfg, store, beta, auth, limiter: loginLimiter });
 
-  api.get("/me", (c) => c.json({ user: c.get("user"), profile: store.getProfile(c.get("user").id) ?? null }));
+  mountAiKeys(api, ai, loginLimiter);
+
+  api.get("/me", (c) => c.json({ user: c.get("user"), profile: store.getProfile(c.get("user").id) ?? null,
+    consent_needed: cfg.BREAKOUT_CONSENT_REQUIRED && !beta.accepted(c.get("user").id) }));
 
   api.get("/config", (c) => c.json({
-    models: gateway.listModels(),
-    defaultModel: gateway.defaultModel,
-    gatewayConfigured: gateway.configured,
+    ...((g) => ({ models: g.listModels(), defaultModel: g.defaultModel, gatewayConfigured: g.configured }))(ai.gatewayFor(c.get("user").id)),
+    aiKeyAllowed: ai.allowed(c.get("user")),
+    connectorsAllowed: connectors.allowed(c.get("user")),
     exchanges: EXCHANGES,
     tools: TOOL_REGISTRY,
     openalgoConfigured: Boolean(cfg.OPENALGO_BASE_URL),
@@ -238,32 +281,44 @@ export function createApp(deps: {
     bridgeEnabled: bridge.enabled,
     alertsConfigured: alerts.configured,
     demoData: cfg.BREAKOUT_DEMO_DATA,
+    marketEnabled: market.enabled,
+    marketAllowed: market.allowed(c.get("user")),
+    plansAllowed: market.canPlans(c.get("user").id),
+    testerBeta: cfg.BREAKOUT_REGISTRATION === "invite",
   }));
 
   // --- TradeOS read-only feeds (contract v1) --------------------------------------
   // Signed-in users only. GET-only, validated, and explicit about being
   // unavailable; see src/tradeos.ts. No broker or order capability exists here.
   api.get("/tradeos/status", (c) => c.json(tradeos.status()));
-  api.get("/watchlist", async (c) => c.json(await tradeos.watchlist()));
+  // The TradeOS watchlist is the platform owner's own list. A customer's lists are under /watchlists.
+  api.get("/watchlist", auth.requireAdmin, async (c) => c.json(await tradeos.watchlist()));
   api.get("/scanner", async (c) => c.json(await tradeos.scanner()));
-  api.get("/positions", async (c) => c.json(await tradeos.positions()));
+  // Positions are the platform owner's brokerage account (see ownerdata.ts).
+  api.get("/positions", auth.requireAdmin, async (c) => c.json(await tradeos.positions()));
 
   // --- integration health (Settings panel + Dashboard snapshot) --------------------
-  api.get("/integrations", async (c) => c.json(await integrations.report()));
+  api.get("/integrations", async (c) => {
+    const r = await integrations.report();
+    const v = seesOwnerData(c.get("user")) ? r : publicIntegrations(r), g = ai.gatewayFor(c.get("user").id);
+    return c.json(!g.own ? v : { ...v, entries: v.entries.map((e) => (e.id === "adorbis" ? { ...e, label: g.label, state: "connected" as const, detail: "Your own AI key. Manage it on the AI key page." } : e)) });
+  });
 
   // --- session clock (IST) ---------------------------------------------------------
   api.get("/session-clock", (c) => c.json(sessionClock()));
 
+  // Without a price connection only daily candles exist, so charts start there.
+  const defaults = { ...DEFAULT_PREFERENCES, ...(market.enabled && !marketdata.configured ? { chart_interval: "day" as const } : {}) };
   // --- preferences -----------------------------------------------------------------
   api.get("/preferences", (c) => {
     const stored = store.getPreferences(c.get("user").id) ?? {};
-    return c.json({ preferences: { ...DEFAULT_PREFERENCES, ...stored } });
+    return c.json({ preferences: { ...defaults, ...stored } });
   });
   api.put("/preferences", async (c) => {
     const body = PreferencesPatch.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json(err("bad_request", "Invalid preferences."), 400);
     const stored = store.getPreferences(c.get("user").id) ?? {};
-    const merged = { ...DEFAULT_PREFERENCES, ...stored, ...body.data };
+    const merged = { ...defaults, ...stored, ...body.data };
     store.updatePreferences(c.get("user").id, merged);
     return c.json({ preferences: merged });
   });
@@ -323,7 +378,14 @@ export function createApp(deps: {
   });
 
   // --- trader features (profile, intel bridge, instruments, alerts, admin) -----------
-  mountFeatures(api, { cfg, store, auth, bridge, alerts, marketdata, integrations, tradeos, gateway });
+  mountFeatures(api, { cfg, store, auth, bridge, alerts, marketdata, integrations, tradeos, gateway,
+    dailyBars: (u, s) => market.dailyBars(u, s), nativeInstruments: (u) => (market.allowedId(u) ? market.ms.instruments() : []) });
+  mountMarket(api, market);
+  const reasoner = new Reasoner(cfg, (id) => ai.gatewayFor(id), store); mountIntel(api, market, reasoner, chatLimiter);
+
+  // --- connected assistants (Claude, ChatGPT and similar): off unless BREAKOUT_MCP is set ---
+  const mcp = new Mcp({ connectors, market, keys: ai, reasoner });
+  mountOauth(app, connectors, cfg); mountConnectors(api, connectors, (id) => mcp.aiNote(id)); mountMcp(app, mcp, connectors, cfg);
 
   // --- conversations ------------------------------------------------------------
   api.get("/conversations", (c) => c.json({ conversations: store.listConversations(c.get("user").id).map(conversationView) }));
@@ -331,8 +393,8 @@ export function createApp(deps: {
   api.post("/conversations", async (c) => {
     const body = ConversationCreate.safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json(err("bad_request", "Invalid conversation."), 400);
-    const model = body.data.model ?? gateway.defaultModel;
-    if (!gateway.isSelectable(model)) return c.json(err("model_unavailable", "Unknown or unavailable model."), 400);
+    const model = body.data.model ?? ai.gatewayFor(c.get("user").id).defaultModel;
+    if (!ai.gatewayFor(c.get("user").id).isSelectable(model)) return c.json(err("model_unavailable", "Unknown or unavailable model."), 400);
     const row = store.createConversation(randomUUID(), c.get("user").id, body.data.title ?? "New conversation",
       model, body.data.context ? JSON.stringify(body.data.context) : null);
     return c.json({ conversation: conversationView(row) }, 201);
@@ -347,7 +409,7 @@ export function createApp(deps: {
   api.patch("/conversations/:id", async (c) => {
     const body = ConversationPatch.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json(err("bad_request", "Invalid update."), 400);
-    if (body.data.model !== undefined && !gateway.isSelectable(body.data.model)) {
+    if (body.data.model !== undefined && !ai.gatewayFor(c.get("user").id).isSelectable(body.data.model)) {
       return c.json(err("model_unavailable", "Unknown or unavailable model."), 400);
     }
     const ok = store.updateConversation(c.req.param("id"), c.get("user").id, {
@@ -376,11 +438,11 @@ export function createApp(deps: {
       if (!parsed.success) return c.json(err("bad_request", "A valid exchange and symbol are required."), 400);
       ctx = parsed.data;
     }
-    return c.json(await buildEvidence(ctx, { bridge, tradeos, marketdata, userId: c.get("user").id }));
+    return c.json(await buildEvidence(ctx, { bridge, tradeos, marketdata, userId: c.get("user").id, ownerView: seesOwnerData(c.get("user")), extra: marketEvidence(market, c.get("user"), ctx) }));
   });
 
   api.post("/chat", async (c) => {
-    const user = c.get("user");
+    const user = c.get("user"), gateway = ai.gatewayFor(user.id);
     const wait = chatLimiter.take(`chat:${user.id}`);
     if (wait) return c.json(err("rate_limited", `Message limit reached. Try again in ${wait}s.`), 429);
 
@@ -430,29 +492,44 @@ export function createApp(deps: {
 
     // Read-only TradeOS evidence for this turn, under a hard time budget: an
     // unreachable TradeOS shortens the evidence, it never blocks the answer.
-    const evidence: Evidence = await buildEvidence(context, { bridge, tradeos, marketdata, userId: user.id });
+    const evidence: Evidence = await buildEvidence(context, { bridge, tradeos, marketdata, userId: user.id, ownerView: seesOwnerData(user), extra: marketEvidence(market, user, context, body.skill) });
     const evidenceMeta = { retrieved_at: evidence.retrieved_at, partial: evidence.partial,
       available: evidence.items.filter((i) => i.state === "available").length, total: evidence.items.length };
+
+    // Both brains answer first, by rules. The model explains that answer.
+    const asked = (history.filter((h) => h.role === "user").at(-1)?.parts ?? []).map((p) => (p.type === "text" ? p.text : "")).join("\n");
+    const guide = market.enabled && asked ? `\n\n${guidance(market, user.id, asked, context?.symbol ?? null, body.trigger !== "submit-message")}` : "";
 
     const started = Date.now();
     const clientSignal = c.req.raw.signal;
     let streamError: GatewayError | null = null;
-    let usage: unknown;
+    let usage: unknown, filtered = false;
     inFlight.add(conv.id);
     let result: ReturnType<typeof streamText>;
     try {
       result = streamText({
         model: gateway.chatModel(body.model),
-        system: buildSystemPrompt(context, renderEvidence(evidence)),
+        system: buildSystemPrompt(context, renderEvidence(evidence)) + skillPrompt(body.skill) + guide,
         messages: await convertToModelMessages(history),
         tools: enabledToolSet(),
         maxOutputTokens: cfg.ADORBIS_MAX_OUTPUT_TOKENS,
         maxRetries: 1,
         timeout: { totalMs: cfg.ADORBIS_TIMEOUT_MS, firstChunkMs: Math.min(30_000, cfg.ADORBIS_TIMEOUT_MS) },
         abortSignal: clientSignal,
+        // Before the text is shown or stored: see tradefilter.ts. Hidden reasoning is not checked, so it is not shown.
+        experimental_transform: () => {
+          const f = new TradeFilter(); let id = ""; type Part = TextStreamPart<ToolSet>;
+          const send = (text: string, ctl: TransformStreamDefaultController<Part>) => { if (text) ctl.enqueue({ type: "text-delta", id, text }); };
+          return new TransformStream<Part, Part>({ transform(p, ctl) {
+            if (p.type.startsWith("reasoning-")) return;
+            if (p.type === "text-delta") { id = p.id; send(f.push(p.text), ctl); return; }
+            if (p.type === "text-end") { const was = f.stopped; id = p.id; send(f.end(), ctl); if (!was && f.stopped) filtered = true; }
+            if (f.stopped) filtered = true; ctl.enqueue(p);
+          } });
+        },
         onFinish: (e) => { usage = e.totalUsage; },
         // Replaces the SDK's default console.error, which bypasses redaction.
-        onError: ({ error }) => { log.warn("gateway.error", { code: classifyGatewayError(error).code }); },
+        onError: ({ error }) => { log.warn("gateway.error", { code: gateway.explain(error).code }); },
       });
     } catch (e) {
       inFlight.delete(conv.id);
@@ -473,7 +550,7 @@ export function createApp(deps: {
       // Called more than once per failure (the provider error, then a generic
       // wrapper); the first classification is the precise one.
       onError: (e) => {
-        streamError ??= classifyGatewayError(e);
+        streamError ??= gateway.explain(e);
         return streamError.message;
       },
       onEnd: ({ responseMessage, isAborted, isCancelled, outcome }) => {
@@ -493,10 +570,11 @@ export function createApp(deps: {
         if (parts.length > 0 || status === "error") {
           store.appendMessage({ id: responseMessage.id, conversation_id: conv.id, role: "assistant",
             parts: JSON.stringify(parts), model: body.model, status,
-            usage: usage ? JSON.stringify(usage) : null, tool_calls: null, error: streamError?.message ?? null });
+            usage: usage ? JSON.stringify(usage) : null,
+            tool_calls: JSON.stringify({ skill: body.skill ?? null, evidence }), error: streamError?.message ?? null });
         }
         log.info("chat.turn", { user: user.id, conversation: conv.id, model: body.model, status,
-          error: streamError?.code, ms: Date.now() - started, usage });
+          error: streamError?.code, filtered, ms: Date.now() - started, usage });
       },
     }).pipeThrough(new TransformStream<UIMessageChunk, UIMessageChunk>({
       transform(chunk, ctl) {
@@ -512,5 +590,5 @@ export function createApp(deps: {
   });
 
   app.route("/api", api);
-  return Object.assign(app, { alerts });
+  return Object.assign(app, { alerts, market });
 }

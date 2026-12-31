@@ -13,14 +13,17 @@ export const ChatPane: FC<{
   initialMessages: UIMessage[];
   model: string;
   context: TradingContext | null;
+  skill?: string;
   disabled: boolean;
   disabledReason?: string;
   onTurnEnd: () => void;
-}> = ({ conversationId, initialMessages, model, context, disabled, disabledReason, onTurnEnd }) => {
+}> = ({ conversationId, initialMessages, model, context, skill, disabled, disabledReason, onTurnEnd }) => {
   const modelRef = useRef(model);
   const contextRef = useRef(context);
   modelRef.current = model;
   contextRef.current = context;
+  const skillRef = useRef(skill);
+  skillRef.current = skill;
 
   const transport = useMemo(() => new DefaultChatTransport<UIMessage>({
     api: "/api/chat",
@@ -32,6 +35,7 @@ export const ChatPane: FC<{
         id: conversationId, trigger, messageId,
         model: modelRef.current,
         context: contextRef.current,
+        skill: skillRef.current,
         message: trigger === "submit-message" ? messages.at(-1) : undefined,
       },
     }),

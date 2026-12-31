@@ -89,6 +89,7 @@ before(async () => {
   registerSecret(TOKEN);
   store = new Store(join(dir, "test.db"));
   store.createUser(randomUUID(), "alice", await hashPassword("alice-password-123"));
+  store.setRole("alice", "admin");  // /positions is the owner's account: administrators only (tenant-privacy.test.ts)
   const [c, cb] = await startApp({ TRADEOS_BASE_URL: mockUrl, TRADEOS_SERVICE_TOKEN: TOKEN, TRADEOS_TIMEOUT_MS: "300" });
   const [u, ub] = await startApp({});
   apps = { connected: c, unconfigured: u };
@@ -250,8 +251,10 @@ test("T9 no write or order path exists toward TradeOS or a broker", () => {
   // Recursive: every module under src/ (incl. src/bridge/) is scanned.
   const root = new URL("../src/", import.meta.url);
   const all = (readdirSync(root, { recursive: true }) as string[])
-    .filter((f) => f.endsWith(".ts"))
+    .filter((f) => f.endsWith(".ts") && f !== "tradefilter.ts")
     .map((f) => readFileSync(new URL(f, root), "utf8")).join("\n");
+  // tradefilter.ts lists trading words in order to block them, so it is judged differently: it can reach nothing at all.
+  assert.doesNotMatch(readFileSync(new URL("tradefilter.ts", root), "utf8"), /\bimport\b|\bfetch\b|\brequire\b|https?:|process\.|globalThis/);
   // The bridge and alert transports are GET-only as well.
   for (const f of ["bridge/client.ts", "alerts.ts"]) {
     const s = readFileSync(new URL(f, root), "utf8");

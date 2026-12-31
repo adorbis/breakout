@@ -2,11 +2,12 @@
 // and instrument context, extracted from the original Workspace so the
 // thread/stop/retry behaviour is unchanged. AI text is never a TradeOS
 // decision; the panel says so permanently.
+import { useNative } from "../native.ts";
 import { useCallback, useEffect, useState, type FC, type FormEvent } from "react";
 import type { UIMessage } from "ai";
 import { api, ApiError, type AppConfig, type Conversation, type ModelInfo, type TradingContext } from "../api.ts";
 import { ChatPane } from "../ChatPane.tsx";
-import { Dropdown, Splitter, fmtWhen } from "../ui.tsx";
+import { Dropdown, Splitter, fmtWhen, useLoad } from "../ui.tsx";
 import { EvidencePanel } from "./EvidencePanel.tsx";
 
 const EV_KEY = "breakout.copilot.evidenceCollapsed";
@@ -51,11 +52,12 @@ const HistoryItem: FC<{ c: Conversation; active: boolean; onOpen: () => void; on
   );
 };
 
+const AiNote: FC = () => <div className="ai-note">{useNative() ? "AI explanation · the verdict comes from fixed rules" : "AI analysis · not a TradeOS decision"}</div>;
 export const CopilotView: FC<{
   config: AppConfig | null;
   instrument: { exchange: string; symbol: string } | null;
   /** Set when another view asked to "Ask AI" about an instrument; consumed once. */
-  askAbout: { exchange: string; symbol: string; nonce: number } | null;
+  askAbout: { exchange: string; symbol: string; skill?: string; nonce: number } | null;
   /** A conversation to open (deep link from the Journal or Research). */
   openId?: string | null;
   historyWidth: number; onHistoryWidth: (n: number) => void;
@@ -66,6 +68,9 @@ export const CopilotView: FC<{
   const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [turns, setTurns] = useState(0);
+  const [skill, setSkill] = useState(askAbout?.skill ?? "");
+  const skills = useLoad(() => (config?.marketAllowed ? api.mkSkills() : Promise.resolve({ skills: [] })), 0, [config?.marketAllowed]);
+  useEffect(() => { if (askAbout?.skill) setSkill(askAbout.skill); }, [askAbout?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   const [evCollapsed, setEvCollapsed] = useState(readCollapsed);
   const collapseEvidence = (c: boolean) => { setEvCollapsed(c); try { localStorage.setItem(EV_KEY, c ? "1" : "0"); } catch { /* storage unavailable */ } };
 
@@ -98,7 +103,7 @@ export const CopilotView: FC<{
 
   // "Ask AI about X" from elsewhere starts a fresh conversation with that context.
   useEffect(() => {
-    if (askAbout && config) create({ exchange: askAbout.exchange, symbol: askAbout.symbol }).catch((e) => setError(e.message));
+    if (askAbout && config) create(askAbout.symbol ? { exchange: askAbout.exchange as TradingContext["exchange"], symbol: askAbout.symbol } : null).catch((e) => setError(e.message));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [askAbout?.nonce, config]);
 
@@ -124,10 +129,11 @@ export const CopilotView: FC<{
   };
 
   if (!config) return <div className="loading">Loading…</div>;
-  const model = active?.conversation.model ?? config.defaultModel;
+  // A stored conversation can name a model of a provider that is no longer in use.
+  const saved = active?.conversation.model, model = saved && config.models.some((m) => m.id === saved) ? saved : config.defaultModel;
   const modelUsable = config.models.some((m) => m.id === model && m.status !== "unavailable");
   const disabledReason = !config.gatewayConfigured
-    ? "The AI gateway is not configured on this server. An administrator must add the Breakout Adorbis API key."
+    ? config.aiKeyAllowed ? "Add your AI key first: open AI key in the menu." : "The AI gateway is not configured on this server. An administrator must add the Breakout Adorbis API key."
     : !modelUsable ? "The selected model is unavailable. Choose another model." : undefined;
   const ctx = active?.conversation.context ?? null;
   const shown = list.filter((c) => !q || c.title.toLowerCase().includes(q.toLowerCase()) || c.context?.symbol.includes(q.toUpperCase()));
@@ -155,12 +161,13 @@ export const CopilotView: FC<{
               : <span className="muted small">none</span>}
             {instrument && (!ctx || ctx.symbol !== instrument.symbol) && <button className="btn btn-sm" onClick={() => patch({ context: { exchange: instrument.exchange, symbol: instrument.symbol } })}>Use {instrument.symbol}</button>}
           </div>
-          <div className="ai-note">AI analysis · not a TradeOS decision</div>
+          {(skills.data?.skills.length ?? 0) > 0 && <label className="field"><span className="field-label">Specialist</span><select value={skill} onChange={(e) => setSkill(e.target.value)}><option value="">General</option>{skills.data!.skills.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>}
+          <AiNote />
         </header>
         {error && <div className="banner" role="alert">{error} <button className="icon-btn" onClick={() => setError(null)} aria-label="Dismiss">✕</button></div>}
         {active ? (
           <ChatPane key={active.conversation.id} conversationId={active.conversation.id} initialMessages={active.messages}
-            model={model} context={ctx} disabled={Boolean(disabledReason)} disabledReason={disabledReason} onTurnEnd={() => { refresh().catch(() => {}); setTurns((n) => n + 1); }} />
+            model={model} context={ctx} skill={skill || undefined} disabled={Boolean(disabledReason)} disabledReason={disabledReason} onTurnEnd={() => { refresh().catch(() => {}); setTurns((n) => n + 1); }} />
         ) : <div className="loading">Loading…</div>}
       </section>
       <EvidencePanel context={ctx} refreshKey={turns} collapsed={evCollapsed} onCollapse={collapseEvidence} onAnalyse={onAnalyse} />

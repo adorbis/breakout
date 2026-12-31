@@ -107,10 +107,14 @@ check "S8 tick without APPROVED is a no-op" '[[ $rc == 0 ]] && [[ ! -s "$CALLS" 
 # --- S9 compose policy (real docker compose config) --------------------------
 source "$SCRIPT"; set +e        # restore real stage functions
 CD="$TMP/cd-policy"; mkdir -p "$CD/failed"; : >"$CD/deploy.log"
+ROOT="$TMP/no-such-checkout"    # as on a CI runner: no deployment directory and no .env
 pol() {  # $1 name, $2 sed expression applied to the real compose.yaml, $3 expect (pass|fail)
   local r="$TMP/rel-$1"; mkdir -p "$r"; sed -E "$2" "$HERE/../compose.yaml" >"$r/compose.yaml"
+  : >"$CD/deploy.log"
   ( compose_policy "$r" ) >/dev/null 2>&1; local rc=$?
-  if [[ $3 == pass ]]; then check "S9 policy accepts: $1" '[[ $rc == 0 ]]'; else check "S9 policy rejects: $1" '[[ $rc != 0 ]]'; fi
+  # A rejection counts only if the policy itself made it, not if Compose failed to render the file.
+  if [[ $3 == pass ]]; then check "S9 policy accepts: $1" '[[ $rc == 0 ]]'
+  else check "S9 policy rejects: $1" '[[ $rc != 0 ]] && grep -qE "not allowed|must be|must include|loopback-only" "$CD/deploy.log"'; fi
 }
 pol real-compose 's/^$//' pass
 pol privileged 's/^    read_only: true/    read_only: true\n    privileged: true/' fail

@@ -9,7 +9,6 @@ import type { Config } from "./config.ts";
 
 const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, len: number, opts: object) => Promise<Buffer>;
 const SCRYPT = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
-export const SESSION_COOKIE = "breakout_session";
 
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16);
@@ -35,6 +34,7 @@ export type AuthUser = { id: string; username: string; role: UserRole };
 export type AppEnv = { Variables: { user: AuthUser } };
 
 export function createAuth(store: Store, cfg: Config) {
+  const SESSION_COOKIE = cfg.BREAKOUT_COOKIE_NAME;
   async function login(c: Context, username: string, password: string): Promise<AuthUser | null> {
     const user = store.findUserByName(username);
     const ok = await verifyPassword(password, user?.password_hash ?? (await DUMMY_HASH));
@@ -52,13 +52,14 @@ export function createAuth(store: Store, cfg: Config) {
     });
   }
 
-  /** Self-registration (only when BREAKOUT_REGISTRATION=open). Always role 'trader'. */
-  async function register(c: Context, f: { username: string; password: string; display_name: string | null; email: string | null }):
-    Promise<AuthUser | "taken"> {
+  /** Self-registration. Always role 'trader'. `claim` spends an invitation with the account; null means it was not valid. */
+  async function register(c: Context, f: { username: string; password: string; display_name: string | null; email: string | null },
+    claim?: (create: () => string) => string | null): Promise<AuthUser | "taken" | "no_invite"> {
     if (store.findUserByName(f.username)) return "taken";
     const id = randomUUID();
     try {
-      store.createUser(id, f.username, await hashPassword(f.password), { display_name: f.display_name, email: f.email });
+      const pw = await hashPassword(f.password), create = () => { store.createUser(id, f.username, pw, { display_name: f.display_name, email: f.email }); return id; };
+      if (claim ? claim(create) === null : !create()) return "no_invite";
     } catch (e) {
       if (e instanceof Error && e.message.includes("UNIQUE")) return "taken";
       throw e;
@@ -75,6 +76,8 @@ export function createAuth(store: Store, cfg: Config) {
     store.setPassword(userId, await hashPassword(next), token ? tokenHash(token) : null);
     return true;
   }
+
+  async function checkPassword(userId: string, password: string): Promise<boolean> { const h = store.getPasswordHash(userId); return Boolean(h && (await verifyPassword(password, h))); }
 
   function logout(c: Context): void {
     const token = getCookie(c, SESSION_COOKIE);
@@ -106,5 +109,5 @@ export function createAuth(store: Store, cfg: Config) {
     await next();
   };
 
-  return { login, logout, register, changePassword, requireUser, requireAdmin, requireSameOrigin };
+  return { login, logout, register, changePassword, checkPassword, requireUser, requireAdmin, requireSameOrigin };
 }

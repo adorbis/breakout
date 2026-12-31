@@ -1,6 +1,7 @@
 // Adapter process entry. Configuration from its OWN env file (never Breakout's):
 //   ADAPTER_BIND (default 127.0.0.1), ADAPTER_PORT (default 8790)
 //   OPENALGO_BASE_URL, OPENALGO_API_KEY  — a dedicated OpenAlgo user's key
+//   ADAPTER_ACCOUNT_READ=true            — also answer /v1/account (positions, holdings, order status; read only)
 //   ADAPTER_HMAC_KEY                     — shared with Breakout only (≥32 chars)
 import { createServer } from "node:http";
 import { createAdapter } from "./adapter.ts";
@@ -13,7 +14,7 @@ const need = (k: string) => {
 const hmacKey = need("ADAPTER_HMAC_KEY");
 if (hmacKey.length < 32) { console.error("adapter: ADAPTER_HMAC_KEY must be at least 32 characters"); process.exit(2); }
 
-const adapter = createAdapter({ openalgoBaseUrl: need("OPENALGO_BASE_URL"), openalgoApiKey: need("OPENALGO_API_KEY"), hmacKey });
+const adapter = createAdapter({ openalgoBaseUrl: need("OPENALGO_BASE_URL"), openalgoApiKey: need("OPENALGO_API_KEY"), hmacKey, accountRead: process.env.ADAPTER_ACCOUNT_READ === "true" });
 const server = createServer((req, res) => {
   adapter.handle(req, res).catch(() => {
     if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" }).end('{"error":{"code":"internal","message":"Internal error."}}');

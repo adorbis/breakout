@@ -18,7 +18,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 // Read-only only: quotes, history, instrument-master lookup and an authenticated liveness ping.
 export const OUTBOUND_PATHS = ["/api/v1/quotes", "/api/v1/history", "/api/v1/symbol", "/api/v1/expiry", "/api/v1/ping"] as const;
-type Outbound = (typeof OUTBOUND_PATHS)[number];
+/** Account READ endpoints; reachable only when ADAPTER_ACCOUNT_READ=true. */
+export const ACCOUNT_PATHS = ["/api/v1/positionbook", "/api/v1/holdings", "/api/v1/orderbook"] as const;
+type Outbound = (typeof OUTBOUND_PATHS)[number] | (typeof ACCOUNT_PATHS)[number];
 
 export const VALID_EXCHANGES = ["NSE", "BSE", "NFO", "BFO", "CDS", "BCD", "MCX", "NCDEX", "NSE_INDEX", "BSE_INDEX"] as const;
 // OpenAlgo 2.0.0.2 ExpirySchema accepts only these (restx_api/data_schemas.py; CRYPTO is out of scope).
@@ -39,6 +41,7 @@ export interface AdapterConfig {
   hmacKey: string;
   timeoutMs?: number;
   ratePerMin?: number;
+  accountRead?: boolean;
   now?: () => number;
   fetchImpl?: typeof fetch;
   audit?: (line: Record<string, unknown>) => void;
@@ -180,12 +183,26 @@ export function createAdapter(cfg: AdapterConfig) {
     return { ok: true as const, body: { source: "openalgo", as_of: new Date(now()).toISOString(), broker: typeof d.broker === "string" ? d.broker.slice(0, 40) : null } };
   }
 
+  /** Positions, holdings and orders, cut to the fields shown. All three must answer, or none is returned. */
+  async function account() {
+    const parts: Record<string, unknown>[] = [];
+    for (const p of ACCOUNT_PATHS) { const r = await upstream(p, {}); if (!r.ok) return r; parts.push(Array.isArray(r.data) ? { rows: r.data } : (r.data ?? {}) as Record<string, unknown>); }
+    const rows = (o: Record<string, unknown>, k: string) => (Array.isArray(o[k]) ? o[k] : Array.isArray(o.rows) ? o.rows : []) as Record<string, unknown>[], s = (v: unknown) => (typeof v === "string" ? v.slice(0, 60) : "");
+    const [pos, hold, ord] = parts as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>], qty = rows(pos, "positions").map((x) => n(x.quantity));
+    if (qty.some((q) => q === null)) return { ok: false as const, status: 502, message: "OpenAlgo returned a position without a quantity." };
+    return { ok: true as const, body: { source: "openalgo", as_of: new Date(now()).toISOString(),
+      positions: rows(pos, "positions").slice(0, 500).map((x, i) => ({ symbol: s(x.symbol), exchange: s(x.exchange), product: s(x.product), qty: qty[i], avg_price: n(x.average_price), ltp: n(x.ltp), pnl: n(x.pnl) })),
+      holdings: rows(hold, "holdings").slice(0, 1000).map((x) => ({ symbol: s(x.symbol), exchange: s(x.exchange), qty: n(x.quantity) ?? 0, pnl: n(x.pnl) })),
+      orders: rows(ord, "orders").slice(0, 1000).map((x) => ({ symbol: s(x.symbol), action: s(x.action), qty: n(x.quantity), price: n(x.price), status: s(x.order_status), time: s(x.timestamp) })) } };
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const started = now();
     const url = new URL(req.url ?? "/", "http://adapter");
     if (req.method === "GET" && url.pathname === "/healthz") return json(res, 200, { ok: true, routes: ROUTES });
     const route = url.pathname;
-    if (req.method !== "POST" || !(ROUTES as readonly string[]).includes(route)) return error(res, 404, "not_found", "Unknown route.");
+    const isAccount = cfg.accountRead === true && route === "/v1/account";
+    if (req.method !== "POST" || !(isAccount || (ROUTES as readonly string[]).includes(route))) return error(res, 404, "not_found", "Unknown route.");
 
     const chunks: Buffer[] = []; let size = 0;
     for await (const c of req) { size += (c as Buffer).length; if (size > MAX_BODY) return error(res, 413, "too_large", "Request body too large."); chunks.push(c as Buffer); }
@@ -203,6 +220,11 @@ export function createAdapter(cfg: AdapterConfig) {
     try { p = JSON.parse(raw); } catch { return error(res, 400, "bad_request", "Body must be JSON."); }
     if (route === "/v1/ping") {
       const r = await ping();
+      audit({ event: "adapter.call", user, route, status: r.ok ? 200 : r.status, ms: now() - started });
+      return r.ok ? json(res, 200, r.body) : error(res, r.status, "upstream", r.message);
+    }
+    if (isAccount) {
+      const r = await account();
       audit({ event: "adapter.call", user, route, status: r.ok ? 200 : r.status, ms: now() - started });
       return r.ok ? json(res, 200, r.body) : error(res, r.status, "upstream", r.message);
     }

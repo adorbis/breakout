@@ -2,7 +2,9 @@
 // Positions (WF-08) and scanner universe (the instrument workspace is in Workspace.tsx). TradeOS output is
 // rendered inside Authority containers with its own vocabulary; Breakout
 // adds provenance and freshness, never a verdict of its own.
-import { Fragment, useMemo, useState, type FC } from "react";
+import { useNative } from "../native.ts";
+import { DashboardPanels } from "./NativePanels.tsx";
+import { Fragment, useMemo, useState, type FC, type ReactNode } from "react";
 import {
   api, type BridgeEngines, type BridgeNextCandle, type IntegrationsReport,
   type SessionClock, type WatchlistRecord, type AlertItem, type ViewId, type Preferences,
@@ -136,7 +138,7 @@ const ScanWhy: FC<{ r: ScanRow; src: "v1" | "bridge"; onOpen: () => void }> = ({
   );
 };
 
-export const ScannerView: FC<{ nav: Nav; refreshSeconds: number }> = ({ nav, refreshSeconds }) => {
+export const ScannerView: FC<{ nav: Nav; refreshSeconds: number; isAdmin: boolean }> = ({ nav, refreshSeconds, isAdmin }) => {
   const { data, error, busy, refresh } = useLoad(loadScanner, refreshSeconds || 0);
   // Filters persist for the session, so returning from Instrument analysis restores the view.
   const [tab, setTab] = useSessionState<"all" | "CE" | "PE" | "w7" | "universe">("breakout.scanner.tab", "all");
@@ -180,8 +182,8 @@ export const ScannerView: FC<{ nav: Nav; refreshSeconds: number }> = ({ nav, ref
       <Panel title="Scanner" sub="TradeOS scanner candidates, as TradeOS returned them. Watchlist scores are a separate tab."
         actions={<button className="btn btn-sm" onClick={refresh} disabled={busy}>{busy ? "Refreshing…" : "Refresh"}</button>}>
         <Tabs label="Scanner tabs" value={tab} onChange={setTab} tabs={[
-          { id: "all", label: "All" }, { id: "CE", label: "Longs (CE)" }, { id: "PE", label: "Shorts (PE)" }, { id: "w7", label: "TradeOS W7 scores" }, { id: "universe", label: "F&O universe" }]} />
-        {tab === "w7" ? <W7ScoresView compact /> : tab === "universe" ? <UniverseTab nav={nav} /> : (
+          { id: "all", label: "All" }, { id: "CE", label: "Longs (CE)" }, { id: "PE", label: "Shorts (PE)" }, ...(isAdmin ? [{ id: "w7" as const, label: "TradeOS W7 scores" }] : []), { id: "universe", label: "F&O universe" }]} />
+        {tab === "w7" && isAdmin ? <W7ScoresView compact /> : tab === "universe" ? <UniverseTab nav={nav} /> : (
           <>
             <div className="filters">
               <input type="search" placeholder="Filter symbol…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter symbol" />
@@ -269,13 +271,14 @@ export const EnginesTable: FC<{ d: BridgeEngines }> = ({ d }) => (
   </div>
 );
 
-export const MarketView: FC<{ refreshSeconds: number; clock: SessionClock | null; onOpen?: (v: ViewId) => void }> = ({ refreshSeconds, clock, onOpen }) => {
+export const MarketView: FC<{ native?: ReactNode; refreshSeconds: number; clock: SessionClock | null; onOpen?: (v: ViewId) => void }> = ({ native, refreshSeconds, clock, onOpen }) => {
   const sentiment = useLoad(api.bridgeSentiment, refreshSeconds || 0);
   const engines = useLoad(api.bridgeEngines, refreshSeconds || 0);
   const health = useLoad(api.bridgeHealth, refreshSeconds || 0);
   const refreshAll = () => { sentiment.refresh(); engines.refresh(); health.refresh(); };
   return (
     <div className="view grid-auto">
+      {native}
       <Panel title="Market session" actions={<button className="btn btn-sm" onClick={refreshAll}>Refresh all</button>}>
         {clock ? <><div className="big">{clock.label}</div><Provenance parts={["Breakout clock", fmtWhen(clock.now_ist)]} />{clock.limitations.map((l) => <p key={l} className="muted small">{l}</p>)}</> : "—"}
       </Panel>
@@ -357,7 +360,21 @@ export const MarketView: FC<{ refreshSeconds: number; clock: SessionClock | null
 };
 
 // --- positions ---------------------------------------------------------------------------------
-export const PositionsPage: FC<{ refreshSeconds: number }> = ({ refreshSeconds }) => {
+/** WF-08 watches the platform owner's own brokerage account, so only administrators load it (the server enforces this). */
+export const PositionsPage: FC<{ refreshSeconds: number; isAdmin: boolean }> = ({ refreshSeconds, isAdmin }) =>
+  isAdmin ? <OwnerPositions refreshSeconds={refreshSeconds} /> : (
+    <div className="view">
+      <Panel title="Positions">
+        <Empty title="No broker account connected">Breakout cannot connect your own broker account yet, so it has no positions to show.</Empty>
+        <section className="ws-group">
+          <h3>Portfolio and P&L</h3>
+          <p className="muted small">Your positions, holdings and P&L will appear here only after you connect an account of your own. <a href="/app/connections" onClick={linkTo("/app/connections")}>View connections</a></p>
+        </section>
+      </Panel>
+    </div>
+  );
+
+const OwnerPositions: FC<{ refreshSeconds: number }> = ({ refreshSeconds }) => {
   const v1 = useLoad(api.positions, refreshSeconds || 0);
   const wf = useLoad(api.bridgeWf08, refreshSeconds || 0);
   const integ = useLoad<IntegrationsReport>(api.integrations, 60);
@@ -437,14 +454,27 @@ export const NextCandleCard: FC<{ n: BridgeNextCandle; fetched: string }> = ({ n
 );
 
 // --- dashboard -----------------------------------------------------------------------------------
-export const DashboardView: FC<{ nav: Nav; clock: SessionClock | null; refreshSeconds: number; displayName: string;
-  prefs: Preferences; savePrefs: (p: Partial<Preferences>) => void; onPick: () => void }> = ({ nav, clock, refreshSeconds, displayName, prefs, savePrefs, onPick }) => {
+const OwnerMonitoringPanel: FC<{ nav: Nav; refreshSeconds: number }> = ({ nav, refreshSeconds }) => {
+  const wf = useLoad(api.bridgeWf08, refreshSeconds || 0);
+  return (
+    <Panel title="Position monitoring" actions={<button className="btn btn-sm" onClick={() => nav.go("positions")}>Positions</button>}>
+      <BridgeState feed={wf.data} error={wf.error} onRetry={wf.refresh} what="WF-08">
+        {(d) => <div className="kv"><div><span className="k">Service</span><LabelBadge l={d.service} /></div><div><span className="k">Coverage</span><LabelBadge l={d.coverage} /></div>
+          {d.cycle_status && <div><span className="k">Last cycle</span><code>{d.cycle_status}</code></div>}
+          {d.books_failed.length > 0 && <div><span className="k">Unreadable books</span>{d.books_failed.length}</div>}</div>}
+      </BridgeState>
+    </Panel>
+  );
+};
+
+export const DashboardView: FC<{ native?: ReactNode; nav: Nav; isAdmin: boolean; clock: SessionClock | null; refreshSeconds: number; displayName: string;
+  prefs: Preferences; savePrefs: (p: Partial<Preferences>) => void; onPick: () => void }> = ({ native, nav, isAdmin, clock, refreshSeconds, displayName, prefs, savePrefs, onPick }) => {
   const integ = useLoad<IntegrationsReport>(api.integrations, 60);
   const scan = useLoad(loadScanner, refreshSeconds || 0);
   const sentiment = useLoad(api.bridgeSentiment, refreshSeconds || 0);
-  const wf = useLoad(api.bridgeWf08, refreshSeconds || 0);
   const alerts = useLoad<{ alerts: AlertItem[] }>(() => api.alerts({}), 60);
   const lists = useLoad<{ watchlists: WatchlistRecord[] }>(api.watchlists, 0);
+  const own = useNative();
   const top = scan.data && scan.data.kind !== "none" ? scan.data.rows.slice(0, 6) : [];
   return (
     <div className="view grid-auto">
@@ -452,11 +482,13 @@ export const DashboardView: FC<{ nav: Nav; clock: SessionClock | null; refreshSe
         <div className="kv">
           <div><span className="k">Session</span>{clock?.label ?? "—"}</div>
           <div><span className="k">IST</span>{clock ? fmtWhen(clock.now_ist) : "—"}</div>
-          {integ.data && <div><span className="k">Integrations</span>{integ.data.summary.connected} connected · {integ.data.summary.degraded_or_stale} degraded/stale · {integ.data.summary.pending} pending · {integ.data.summary.unavailable_or_off} off
+          {integ.data && !own && <div><span className="k">Integrations</span>{integ.data.summary.connected} connected · {integ.data.summary.degraded_or_stale} degraded/stale · {integ.data.summary.pending} pending · {integ.data.summary.unavailable_or_off} off
             <button className="btn btn-sm" onClick={() => nav.go("connections")}>Connections</button></div>}
         </div>
       </Panel>
+      {native}
       {!prefs.onboarding_dismissed && <Onboarding prefs={prefs} savePrefs={savePrefs} nav={nav} onPick={onPick} />}
+      {own ? <DashboardPanels nav={nav} /> : <>
       <CapabilityPanel className="span-2" compact onOpen={(v) => nav.go(v)} refreshSeconds={refreshSeconds || 60} />
       <SavedAnalysesPanel title="Recent saved analyses" limit={5} onOpen={(i) => nav.analysis(i)} />
       <Panel title="Scanner snapshot" actions={<button className="btn btn-sm" onClick={() => nav.go("scanner")}>Open scanner</button>}>
@@ -470,13 +502,7 @@ export const DashboardView: FC<{ nav: Nav; clock: SessionClock | null; refreshSe
           {(d) => <><div className="big"><LabelBadge l={d.verdict} kind="sentiment verdict" /></div><Provenance parts={["TradeOS", "/market/sentiment", d.as_of ? fmtWhen(d.as_of) : null]} /></>}
         </BridgeState>
       </Panel>
-      <Panel title="Position monitoring" actions={<button className="btn btn-sm" onClick={() => nav.go("positions")}>Positions</button>}>
-        <BridgeState feed={wf.data} error={wf.error} onRetry={wf.refresh} what="WF-08">
-          {(d) => <div className="kv"><div><span className="k">Service</span><LabelBadge l={d.service} /></div><div><span className="k">Coverage</span><LabelBadge l={d.coverage} /></div>
-            {d.cycle_status && <div><span className="k">Last cycle</span><code>{d.cycle_status}</code></div>}
-            {d.books_failed.length > 0 && <div><span className="k">Unreadable books</span>{d.books_failed.length}</div>}</div>}
-        </BridgeState>
-      </Panel>
+      {isAdmin && <OwnerMonitoringPanel nav={nav} refreshSeconds={refreshSeconds} />}
       <Panel title="Latest alerts" actions={<button className="btn btn-sm" onClick={() => nav.go("alerts")}>Alerts centre</button>}>
         <Loaded r={alerts} what="Alerts">{(ad) => ad.alerts.length === 0 ? <Empty title="No alerts received">See the alerts centre for the subscription state.</Empty>
           : <ul className="alert-mini">{ad.alerts.slice(0, 5).map((a) => <li key={a.id} className={a.acknowledged_at ? "muted" : ""}><b>{a.title ?? a.message.slice(0, 60)}</b> <span className="muted small">{ago(a.event_time)}</span></li>)}</ul>}</Loaded>
@@ -490,6 +516,7 @@ export const DashboardView: FC<{ nav: Nav; clock: SessionClock | null; refreshSe
           <div className="chip-grid">{integ.data.entries.map((e) => <div key={e.id} className="chip-cell" title={e.detail ?? ""}><span>{e.label}</span><StateChip state={e.state} mode={e.mode} /></div>)}</div>
         </Panel>
       )}
+      </>}
     </div>
   );
 };

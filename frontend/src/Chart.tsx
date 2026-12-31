@@ -5,9 +5,10 @@
 //   unavailable → an explicit empty state with the server's reason
 // Times are shown in IST (lightweight-charts renders UTC, so bars are shifted
 // by +05:30 for display only).
+import { useNative } from "./native.ts";
 import { useEffect, useMemo, useRef, useState, type FC } from "react";
 import { createChart, CrosshairMode, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp, type IPriceLine } from "lightweight-charts";
-import { api, CANDLE_INTERVALS, type CandleInterval, type CandlesResponse, type Indicator } from "./api.ts";
+import { api, CANDLE_INTERVALS, type CandleInterval, type CandlesResponse, type Indicator, type MkListed } from "./api.ts";
 import { ema, levels, sma, vwap, type Bar } from "./indicators.ts";
 import { Dropdown, Segmented, useContextMenu, fmtNum, ago, type MenuItem, DataStateBadge, fmtWhen } from "./ui.tsx";
 
@@ -39,7 +40,11 @@ export const ChartPane: FC<ChartProps> = ({ exchange, symbol, interval, onInterv
   const [loading, setLoading] = useState(false);
   const [legend, setLegend] = useState<Bar | null>(null);
   const [nonce, setNonce] = useState(0);
-  const openMenu = useContextMenu();
+  const openMenu = useContextMenu(), native = useNative(), fellBack = useRef(false);
+  const [plan, setPlan] = useState<MkListed | null>(null), [showPlan, setShowPlan] = useState(true);
+  // Without a live feed only daily candles exist: open on those instead of an empty chart (once; later choices are kept).
+  useEffect(() => { if (res?.source !== "unavailable" || fellBack.current) return; fellBack.current = true; if (native && interval !== "day") onInterval("day"); }, [res]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { let live = true; setPlan(null); if (native && exchange === "NSE" && !symbol.includes(" ")) api.mkInstrument(symbol).then((d) => { const p = d.ideas[0]; if (live) setPlan(p && p.decision.plan.target > 0 && p.decision.plan.stop > 0 ? p : null); }).catch(() => {}); return () => { live = false; }; }, [native, exchange, symbol]);
 
   // Load candles.
   useEffect(() => {
@@ -113,8 +118,9 @@ export const ChartPane: FC<ChartProps> = ({ exchange, symbol, interval, onInterv
       if (lv.rangeHigh !== null) add(lv.rangeHigh, css("--blue-700", "#006FB3"), `${lv.lookback}-bar high`, LineStyle.Dotted);
       if (lv.rangeLow !== null) add(lv.rangeLow, css("--blue-700", "#006FB3"), `${lv.lookback}-bar low`, LineStyle.Dotted);
     }
+    if (plan && showPlan && bars.length) { const p = plan.decision.plan; add(p.stop, down, "Stop"); add(p.target, up, "Target"); add(p.entry_low, css("--blue-700", "#006FB3"), "Entry from", LineStyle.Solid); add(p.entry_high, css("--blue-700", "#006FB3"), "Entry to", LineStyle.Solid); }
     for (const u of userLevels) add(u, css("--fg", "#0B1B2B"), "My level", LineStyle.Solid);
-  }, [bars, indicators, userLevels, lv, interval]);
+  }, [bars, indicators, userLevels, lv, interval, plan, showPlan]);
 
   // Fit when a new series arrives.
   useEffect(() => { if (bars.length) chart.current?.timeScale().fitContent(); }, [res]);
@@ -152,13 +158,14 @@ export const ChartPane: FC<ChartProps> = ({ exchange, symbol, interval, onInterv
         <button className="btn btn-sm chart-sym" onClick={onPickSymbol} title="Change instrument (/)"><b>{symbol}</b> <span className="muted">{exchange}</span></button>
         <Segmented label="Timeframe" options={CANDLE_INTERVALS} value={interval} onChange={onInterval} />
         <Dropdown label="Indicators ▾" items={toggles} />
+        {plan && <button className="btn btn-sm" aria-pressed={showPlan} onClick={() => setShowPlan(!showPlan)}>{showPlan ? "Hide plan" : "Show plan"}</button>}
         <div className="chart-zoom">
           <button className="icon-btn" onClick={() => zoom(0.7)} aria-label="Zoom in" title="Zoom in">+</button>
           <button className="icon-btn" onClick={() => zoom(1.4)} aria-label="Zoom out" title="Zoom out">-</button>
           <button className="icon-btn" onClick={() => chart.current?.timeScale().fitContent()} aria-label="Fit" title="Fit all bars">Fit</button>
         </div>
         <span className="chart-src">
-          {loading ? "Loading…" : res?.source === "openalgo" ? <><DataStateBadge s={res.data_state} /> OpenAlgo · read {ago(res.as_of)}{res.data_state?.last_bar_at ? ` · last bar ${fmtWhen(res.data_state.last_bar_at)}` : ""}</>
+          {loading ? "Loading…" : res?.source === "nse_eod" ? <><DataStateBadge s={res.data_state} /> NSE daily file · last bar {res.as_of}</> : res?.source === "openalgo" ? <><DataStateBadge s={res.data_state} /> OpenAlgo · read {ago(res.as_of)}{res.data_state?.last_bar_at ? ` · last bar ${fmtWhen(res.data_state.last_bar_at)}` : ""}</>
             : res?.source === "demo" ? <DataStateBadge s={res.data_state ?? { state: "demo", label: "DEMO", detail: "Synthetic development data — not market data.", last_bar_at: null, lag_seconds: null }} /> : res ? <DataStateBadge s={res.data_state ?? { state: "unavailable", label: "UNAVAILABLE", detail: "No data", last_bar_at: null, lag_seconds: null }} /> : ""}
         </span>
       </div>
@@ -170,12 +177,12 @@ export const ChartPane: FC<ChartProps> = ({ exchange, symbol, interval, onInterv
         {res?.source === "demo" && <div className="chart-watermark" aria-hidden>DEMO — synthetic, not market data</div>}
         {res?.source === "unavailable" && (
           <div className="chart-empty" role="status"><b>Chart data unavailable</b><span>{res.reason}</span>
-            <button className="btn btn-sm" onClick={() => setNonce((n) => n + 1)}>Retry</button></div>
+            <span className="btn-row">{native && interval !== "day" && <button className="btn btn-sm btn-primary" onClick={() => onInterval("day")}>Show daily chart</button>}<button className="btn btn-sm" onClick={() => setNonce((n) => n + 1)}>Retry</button></span></div>
         )}
       </div>
       {indicators.includes("levels") && bars.length > 0 && !compact && (
         <div className="chart-foot muted small">
-          Levels and overlays are drawn from the candles on screen (swing highs/lows, {lv.lookback}-bar range) — chart aids, not TradeOS signals.
+          Levels and overlays are drawn from the candles on screen (swing highs/lows, {lv.lookback}-bar range) — chart aids, not signals.{plan && showPlan && ` Plan lines: ${plan.opportunity.side} ${plan.decision.plan.mode_label}, verdict ${plan.decision.verdict}.`}
         </div>
       )}
     </div>

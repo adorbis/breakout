@@ -26,7 +26,7 @@ export const EvidencePanel: FC<{
 
   const avail = ev ? ev.items.filter((i) => i.state === "available").length : 0;
   return (
-    <aside className={`evidence${collapsed ? " evidence-collapsed" : ""}`} aria-label="TradeOS evidence given to the Copilot">
+    <aside className={`evidence${collapsed ? " evidence-collapsed" : ""}`} aria-label="Evidence given to the Copilot">
       <header className="evidence-head">
         <button className="icon-btn" onClick={() => onCollapse(!collapsed)} aria-expanded={!collapsed} title={collapsed ? "Show evidence" : "Hide evidence"}>{collapsed ? "‹" : "›"}</button>
         {!collapsed && <>
@@ -38,8 +38,8 @@ export const EvidencePanel: FC<{
       </header>
       {!collapsed && (
         <div className="evidence-body">
-          {error ? <p className="err-text small">{error}</p> : !ev ? <div className="loading-inline">Reading TradeOS…</div> : <>
-            <p className="muted small">{avail} of {ev.items.length} readings available · retrieved {ago(ev.retrieved_at)}{ev.partial ? " · partial (TradeOS was slow)" : ""}</p>
+          {error ? <p className="err-text small">{error}</p> : !ev ? <div className="loading-inline">Reading evidence…</div> : <>
+            <p className="muted small">{avail} of {ev.items.length} readings available · retrieved {ago(ev.retrieved_at)}{ev.partial ? " · partial (a source was slow)" : ""}</p>
             <ul className="evidence-list">
               {ev.items.map((i) => <EvidenceRow key={i.id} i={i} />)}
             </ul>

@@ -25,7 +25,7 @@ This stage creates only `breakout`-labelled resources. It joins no other network
 
 ## Stage B — HTTPS exposure (separate review)
 
-This stage adds a reverse-proxy vhost with TLS that proxies to `127.0.0.1:$BREAKOUT_HOST_PORT`, sets `BREAKOUT_PUBLIC_ORIGIN=https://<host>` and `BREAKOUT_COOKIE_SECURE=true`. It's an Nginx/DNS change, so it gets its own reviewed change.
+This stage adds a reverse-proxy vhost with TLS that proxies to `127.0.0.1:$BREAKOUT_HOST_PORT`, sets `BREAKOUT_PUBLIC_ORIGIN=https://<host>` and `BREAKOUT_COOKIE_SECURE=true` and `BREAKOUT_TRUSTED_PROXY_HOPS=1`. The proxy must append the client address to `X-Forwarded-For` (`$proxy_add_x_forwarded_for`). It's an Nginx/DNS change, so it gets its own reviewed change.
 
 ## Backup
 

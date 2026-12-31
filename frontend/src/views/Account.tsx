@@ -1,5 +1,7 @@
 // Alerts centre, notifications, profile, subscription and the admin
 // integration-health panel.
+import { useNative } from "../native.ts";
+import { DeleteAccount, TestersPanel } from "./Testers.tsx";
 import { useMemo, useState, type FC, type FormEvent } from "react";
 import { api, ApiError, type AccountInfo, type AdminIntegrations, type AdminUser, type AlertItem, type AlertsStatus, type NotificationItem, type Profile } from "../api.ts";
 import { Empty, Modal, Panel, Pending, Provenance, Slider, StateChip, Tone, ago, fmtWhen, useLoad, useToast } from "../ui.tsx";
@@ -10,11 +12,12 @@ const PRIORITY = ["", "min", "low", "default", "high", "urgent"];
 const AlertsStatusLine: FC<{ s: AlertsStatus }> = ({ s }) => (
   <div className={`alert-status alert-status-${s.state}`}>
     {s.state === "connected" ? <Tone tone="ok">Subscribed</Tone> : s.state === "not_configured" ? <Tone tone="off">Not connected</Tone> : s.state === "starting" ? <Tone tone="off">Starting</Tone> : <Tone tone="warn">Unavailable</Tone>}
-    <span>TradeOS topic <code>{s.topic}</code>{s.last_success_at ? ` · last poll ${ago(s.last_success_at)}` : ""}{s.reason ? ` · ${s.reason}` : ""}</span>
+    <span>{s.topic && <>TradeOS topic <code>{s.topic}</code></>}{s.last_success_at ? ` · last poll ${ago(s.last_success_at)}` : ""}{s.reason ? `${s.topic ? " · " : ""}${s.reason}` : ""}</span>
   </div>
 );
 
 export const AlertsView: FC<{ minPriority: number; onMinPriority: (n: number) => void; onBadges: () => void }> = ({ minPriority, onMinPriority, onBadges }) => {
+  const native = useNative();
   const [q, setQ] = useState("");
   const [unackOnly, setUnackOnly] = useState(false);
   // IST calendar days; "to" is inclusive, so the query bound is the next IST midnight.
@@ -38,13 +41,13 @@ export const AlertsView: FC<{ minPriority: number; onMinPriority: (n: number) =>
   };
   return (
     <div className="view">
-      <Panel title="Alerts centre" sub="Alerts are produced by TradeOS and mirrored read-only. Acknowledging only changes your own view."
+      <Panel title="Alerts centre" sub={native ? "Stop, target and idea alerts from Breakout. An alert is information: it does not mean an order was placed or filled." : "Alerts are produced by TradeOS and mirrored read-only. Acknowledging only changes your own view."}
         actions={<>
-          <button className="btn btn-sm" onClick={poll}>Check now</button>
+          <button className="btn btn-sm" onClick={native ? () => { refresh().catch(() => {}); } : poll}>Check now</button>
           <button className="btn btn-sm" disabled={!sel.size} onClick={() => ack([...sel])}>Acknowledge selected ({sel.size})</button>
           <button className="btn btn-sm" disabled={!rows.length} onClick={() => ack("all")}>Acknowledge all</button>
         </>}>
-        {data && <AlertsStatusLine s={data.status} />}
+        {data && !native && <AlertsStatusLine s={data.status} />}
         <div className="filters">
           <input type="search" placeholder="Search alerts…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search alerts" />
           <label className="check"><input type="checkbox" checked={unackOnly} onChange={(e) => setUnackOnly(e.target.checked)} /> Unacknowledged only</label>
@@ -55,8 +58,8 @@ export const AlertsView: FC<{ minPriority: number; onMinPriority: (n: number) =>
           {busy && <span className="muted small">Refreshing…</span>}
         </div>
         {error && <Empty title="Breakout API error" tone="err">{error}</Empty>}
-        {data && rows.length === 0 && <Empty title={data.status.state === "connected" ? "No alerts match" : "No alerts available"}>
-          {data.status.state === "connected" ? "Try clearing the filters." : "The alert subscription is not delivering — see the status above. This does not mean TradeOS raised no alerts."}</Empty>}
+        {data && rows.length === 0 && <Empty title={native ? "No alerts" : data.status.state === "connected" ? "No alerts match" : "No alerts available"}>
+          {native ? "Nothing has triggered, or the filters hide it. Live stop and target alerts need a live price connection." : data.status.state === "connected" ? "Try clearing the filters." : "The alert subscription is not delivering — see the status above. This does not mean TradeOS raised no alerts."}</Empty>}
         {rows.length > 0 && (
           <div className="table-wrap">
             <table className="data">
@@ -78,7 +81,7 @@ export const AlertsView: FC<{ minPriority: number; onMinPriority: (n: number) =>
           </div>
         )}
       </Panel>
-      <Modal open={Boolean(open)} onClose={() => setOpen(null)} title="TradeOS alert"
+      <Modal open={Boolean(open)} onClose={() => setOpen(null)} title="Alert"
         footer={open && !open.acknowledged_at ? <button className="btn btn-primary" onClick={() => { ack([open.id]); setOpen(null); }}>Acknowledge</button> : undefined}>
         {open && <>
           <Provenance parts={["TradeOS", `ntfy topic ${open.topic}`, fmtWhen(open.event_time), `priority ${PRIORITY[open.priority ?? 3]}`]} />
@@ -98,7 +101,7 @@ export const NotificationsView: FC<{ onBadges: () => void; onOpenAlerts: () => v
   const list = data?.notifications ?? [];
   return (
     <div className="view">
-      <Panel title="Notifications" sub="Breakout notifications — for example, when a TradeOS alert mentions a symbol on your watchlists."
+      <Panel title="Notifications" sub="For example, when an alert mentions a symbol on your watchlists."
         actions={<button className="btn btn-sm" disabled={!list.some((n) => !n.read_at)} onClick={() => act(() => api.readNotifications("all"))}>Mark all read</button>}>
         {!data ? <Pending r={notes} what="Notifications" /> : list.length === 0 ? <Empty title="No notifications" /> : (
           <ul className="notif-list">
@@ -119,7 +122,7 @@ export const NotificationsView: FC<{ onBadges: () => void; onOpenAlerts: () => v
   );
 };
 
-export const ProfileView: FC<{ onProfile: (p: Profile) => void }> = ({ onProfile }) => {
+export const ProfileView: FC<{ onProfile: (p: Profile) => void; onGone: () => void }> = ({ onProfile, onGone }) => {
   const { data, setData } = useLoad(api.profile, 0);
   const [form, setForm] = useState<{ display_name: string; email: string } | null>(null);
   const [pw, setPw] = useState({ current: "", next: "", confirm: "" });
@@ -160,6 +163,7 @@ export const ProfileView: FC<{ onProfile: (p: Profile) => void }> = ({ onProfile
           <button className="btn btn-primary">Change password</button>
         </form>
       </Panel>
+      {p.role !== "admin" && <DeleteAccount onGone={onGone} />}
     </div>
   );
 };
@@ -169,13 +173,13 @@ export const AccountView: FC = () => {
   if (!data) return <div className="loading">Loading…</div>;
   return (
     <div className="view">
-      <Panel title="Subscription">
+      <Panel title="Your access">
         <div className="card card-plan">
           <h3>{data.plan.name}</h3>
           <p className="price">No charge</p>
           <p>{data.plan.note}</p>
           <ul className="checklist">{data.plan.includes.map((i) => <li key={i}>{i}</li>)}</ul>
-          <p className="muted small">Member since {fmtWhen(data.member_since)}. Paid plans are not offered yet; no payment method is stored and nothing is billed.</p>
+          <p className="muted small">Member since {fmtWhen(data.member_since)}. No payment method is stored and nothing is billed.</p>
         </div>
       </Panel>
     </div>
@@ -192,6 +196,7 @@ export const AdminView: FC = () => {
   const workers = useMemo(() => (health.data?.ecosystem.state === "ok" ? health.data.ecosystem.data.workers : []), [health.data]);
   return (
     <div className="view grid-auto">
+      <TestersPanel users={users.data?.users ?? []} onUsers={users.refresh} />
       <Panel title="Integration health" className="span-2" sub="Administrative view. Secrets are reported only as set / not set."
         actions={<button className="btn btn-sm" onClick={integ.refresh} disabled={integ.busy}>{integ.busy ? "Checking…" : "Check now"}</button>}>
         {integ.error && <Empty title="Not available" tone="err">{integ.error}</Empty>}

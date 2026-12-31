@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { Store, type UserRole } from "./db.ts";
 import { hashPassword } from "./auth.ts";
+import { BrokerReader } from "./market/broker.ts";
 
 const [cmd, username, arg] = process.argv.slice(2);
 const dbPath = process.env.BREAKOUT_DB_PATH;
@@ -16,6 +17,8 @@ const usage = () => {
     "  set-role <username> <trader|admin>",
     "  disable-user <username> | enable-user <username>",
     "  list-users",
+    "  connect-broker <username> <adapter-url>   (that customer's OWN adapter; its key on stdin; needs BREAKOUT_SECRET_KEY)",
+    "  disconnect-broker <username>",
   ].join("\n"));
   process.exit(2);
 };
@@ -52,6 +55,16 @@ try {
       if (!store.setDisabled(username!, cmd === "disable-user")) { console.error(`no user ${username}`); process.exit(1); }
       console.log(`${username} ${cmd === "disable-user" ? "disabled (sessions ended)" : "enabled"}`);
       break;
+    }
+    case "connect-broker": {
+      const u = username ? store.findUserByName(username) : undefined; if (!u || !arg) usage();
+      new BrokerReader(store, process.env.BREAKOUT_SECRET_KEY).connect(u!.id, "OpenAlgo (read-only)", arg!, (await readStdin()).trim());
+      console.log(`read-only broker connection saved for ${username}`);
+      break;
+    }
+    case "disconnect-broker": {
+      const u = username ? store.findUserByName(username) : undefined; if (!u) usage();
+      console.log(new BrokerReader(store, undefined).disconnect(u!.id) ? "disconnected" : "no connection"); break;
     }
     case "list-users":
       for (const u of store.listUsers()) console.log(`${u.username}\t${u.role}\t${u.disabled ? "disabled" : "active"}\t${u.created_at}`);

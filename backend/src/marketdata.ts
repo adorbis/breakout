@@ -32,6 +32,8 @@ const QuoteRes = z.object({
   exchange: z.string(), symbol: z.string(),
   ltp: z.number().nullable(), open: z.number().nullable(), high: z.number().nullable(), low: z.number().nullable(),
   prev_close: z.number().nullable(), volume: z.number().nullable(), bid: z.number().nullable(), ask: z.number().nullable(),
+  /** The exchange's time of the last trade, when the source gives one. as_of is only when it was asked. */
+  traded_at: z.string().datetime({ offset: true }).nullish(),
 });
 const SymbolRes = z.object({
   source: z.literal("openalgo"), as_of: z.string().datetime({ offset: true }), exchange: z.string(), symbol: z.string(),

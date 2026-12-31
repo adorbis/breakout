@@ -37,7 +37,10 @@ test("S2 session clock: weekend and intraday phases follow IST, never local time
   const sat = sessionClock(new Date("2026-11-14T02:30:00+05:30"));
   assert.equal(sat.phase, "weekend");
   assert.equal(sat.now_ist.endsWith("+05:30"), true);
-  assert.ok(sat.limitations[0]!.includes("holiday"), "holiday limitation declared, not guessed");
+  // 2026 holidays are listed, so there is nothing to disclaim; an unlisted year still says so.
+  assert.deepEqual(sat.limitations, []);
+  assert.ok(sessionClock(new Date("2029-11-14T02:30:00+05:30")).limitations[0]!.includes("holiday"), "holiday limitation declared, not guessed");
+  assert.equal(sessionClock(new Date("2026-12-25T11:00:00+05:30")).phase, "closed", "a listed holiday is not an open session");
 
   // 2026-11-16 is a Monday. 10:00 IST -> open; 09:05 -> pre_open; 15:45 -> post_close; 20:00 -> closed.
   assert.equal(sessionClock(new Date("2026-11-16T10:00:00+05:30")).phase, "open");

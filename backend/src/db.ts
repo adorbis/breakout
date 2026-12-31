@@ -152,6 +152,78 @@ export const MIGRATIONS: string[] = [
      snapshot TEXT NOT NULL,
      created_at TEXT NOT NULL);
    CREATE INDEX saved_analyses_user ON saved_analyses(user_id, created_at DESC);`,
+  // 9: every alert belongs to one account. Rows stored before this column
+  // existed have no owner and are shown to nobody.
+  `ALTER TABLE alerts ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE;
+   CREATE INDEX alerts_user ON alerts(user_id, event_time DESC);`,
+  // 10: Breakout's own market data, opportunities and trader book.
+  // md_*, opportunities, edge_stats: shared market information, no user data.
+  // Everything with a user_id is private to that account.
+  `CREATE TABLE md_files (name TEXT PRIMARY KEY, trade_date TEXT NOT NULL, kind TEXT NOT NULL, rows INTEGER NOT NULL, loaded_at TEXT NOT NULL);
+   CREATE TABLE md_bars (symbol TEXT NOT NULL, date TEXT NOT NULL, o REAL NOT NULL, h REAL NOT NULL, l REAL NOT NULL, c REAL NOT NULL, prev REAL, v REAL NOT NULL, turnover REAL, deliv REAL, PRIMARY KEY (symbol, date));
+   CREATE TABLE md_index (name TEXT NOT NULL, date TEXT NOT NULL, o REAL NOT NULL, h REAL NOT NULL, l REAL NOT NULL, c REAL NOT NULL, PRIMARY KEY (name, date));
+   CREATE TABLE md_derivs (symbol TEXT NOT NULL, date TEXT NOT NULL, fut_close REAL, fut_oi REAL, fut_oi_chg REAL, fut_expiry TEXT, lot INTEGER, opt_expiry TEXT, pcr REAL, max_pain REAL, call_wall REAL, put_wall REAL, atm_iv REAL, PRIMARY KEY (symbol, date));
+   CREATE TABLE md_instruments (symbol TEXT PRIMARY KEY, name TEXT, sector TEXT, lot INTEGER, banned_for TEXT, updated_at TEXT NOT NULL);
+   CREATE TABLE md_events (id TEXT PRIMARY KEY, kind TEXT NOT NULL, symbol TEXT, title TEXT NOT NULL, detail TEXT, url TEXT, event_date TEXT, published_at TEXT, fetched_at TEXT NOT NULL);
+   CREATE INDEX md_events_symbol ON md_events(symbol, published_at DESC);
+   CREATE TABLE md_health (source TEXT PRIMARY KEY, state TEXT NOT NULL, detail TEXT, last_ok_at TEXT, last_attempt_at TEXT NOT NULL);
+   CREATE TABLE opportunities (id TEXT PRIMARY KEY, as_of TEXT NOT NULL, symbol TEXT NOT NULL, mode TEXT NOT NULL, side TEXT NOT NULL, setup TEXT NOT NULL, score REAL NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, triggered_at TEXT, closed_at TEXT, exit_price REAL, net_r REAL);
+   CREATE INDEX opportunities_asof ON opportunities(as_of, mode);
+   CREATE INDEX opportunities_status ON opportunities(status);
+   CREATE TABLE edge_stats (key TEXT PRIMARY KEY, body TEXT NOT NULL, computed_at TEXT NOT NULL);
+   CREATE TABLE risk_settings (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, body TEXT NOT NULL, updated_at TEXT NOT NULL);
+   CREATE TABLE book_positions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL, symbol TEXT NOT NULL, segment TEXT NOT NULL, side TEXT NOT NULL, mode TEXT NOT NULL, qty INTEGER NOT NULL, entry REAL NOT NULL, stop REAL NOT NULL, target REAL NOT NULL, opportunity_id TEXT, plan TEXT, note TEXT, opened_at TEXT NOT NULL, last_price REAL, last_price_at TEXT, closed_at TEXT, exit_price REAL, exit_reason TEXT, costs REAL, net_pnl REAL);
+   CREATE INDEX book_positions_user ON book_positions(user_id, closed_at);
+   CREATE TABLE broker_connections (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, label TEXT NOT NULL, adapter_url TEXT NOT NULL, key_enc TEXT NOT NULL, created_at TEXT NOT NULL, last_ok_at TEXT, last_error TEXT);
+   ALTER TABLE alerts ADD COLUMN shown_at TEXT;`,
+  // 11: corporate actions, a separate adjusted price series (md_bars stays as
+  // NSE published it) and a write-once archive for results found to be wrong.
+  `CREATE TABLE md_actions (symbol TEXT NOT NULL, ex_date TEXT NOT NULL, purpose TEXT NOT NULL, confirmed INTEGER NOT NULL, source TEXT NOT NULL, kind TEXT, price_factor REAL, volume_factor REAL, status TEXT, method TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (symbol, ex_date, purpose));
+   CREATE TABLE md_bars_adj (symbol TEXT NOT NULL, date TEXT NOT NULL, o REAL NOT NULL, h REAL NOT NULL, l REAL NOT NULL, c REAL NOT NULL, v REAL NOT NULL, price_factor REAL NOT NULL, volume_factor REAL NOT NULL, PRIMARY KEY (symbol, date)) WITHOUT ROWID;
+   CREATE TABLE invalidated_records (batch TEXT NOT NULL, kind TEXT NOT NULL, record_id TEXT NOT NULL, label TEXT NOT NULL DEFAULT 'INVALIDATED' CHECK (label = 'INVALIDATED'), reason TEXT NOT NULL, invalidated_at TEXT NOT NULL, original TEXT NOT NULL, PRIMARY KEY (batch, kind, record_id));`,
+  // 12: which shares had futures on each past day (with the near expiry) and
+  // which were banned, so the replay uses the list of the day, not today's;
+  // and the second official record behind each split, bonus or rights issue.
+  `CREATE TABLE md_members (symbol TEXT NOT NULL, date TEXT NOT NULL, expiry TEXT, PRIMARY KEY (symbol, date)) WITHOUT ROWID;
+   CREATE INDEX md_members_date ON md_members(date);
+   CREATE TABLE md_bans (symbol TEXT NOT NULL, date TEXT NOT NULL, PRIMARY KEY (symbol, date)) WITHOUT ROWID;
+   ALTER TABLE md_actions ADD COLUMN second_record TEXT;`,
+  // Trading intelligence: what was noticed, what was decided, what the trader
+  // asked, and every AI call. user_id NULL = about the market, not a person.
+  // The newest observation of a subject is its current state, so nothing is
+  // repeated after a restart.
+  `CREATE TABLE observations (id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_id TEXT REFERENCES users(id) ON DELETE CASCADE, stream TEXT NOT NULL CHECK (stream IN ('system','market','opportunity','validation','position','trader','risk','news')), subject TEXT NOT NULL, state TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, severity INTEGER NOT NULL, basis TEXT NOT NULL CHECK (basis IN ('live','eod','record')), data_as_of TEXT);
+   CREATE INDEX observations_subject ON observations(user_id, stream, subject, id);
+   CREATE INDEX observations_at ON observations(at);
+   CREATE TABLE decision_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, opportunity_id TEXT NOT NULL, verdict TEXT NOT NULL, blocker TEXT NOT NULL, headline TEXT NOT NULL, basis TEXT NOT NULL, data_as_of TEXT);
+   CREATE INDEX decision_log_idea ON decision_log(user_id, opportunity_id, id);
+   CREATE TABLE companion_turns (id TEXT PRIMARY KEY, at TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, source TEXT NOT NULL, question TEXT, cues TEXT NOT NULL, answer TEXT NOT NULL);
+   CREATE INDEX companion_turns_user ON companion_turns(user_id, at);
+   CREATE TABLE ai_runs (id TEXT PRIMARY KEY, at TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, task TEXT NOT NULL, model TEXT, status TEXT NOT NULL, evidence TEXT NOT NULL, output TEXT, problem TEXT, usage TEXT, ms INTEGER NOT NULL);`,
+  // 14: session prices per owner, their origin log, conversation memory, delayed loosening of limits, share codes.
+  `CREATE TABLE feed_minutes (owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, symbol TEXT NOT NULL, t INTEGER NOT NULL, o REAL NOT NULL, h REAL NOT NULL, l REAL NOT NULL, c REAL NOT NULL, v REAL, traded_at INTEGER NOT NULL, ok INTEGER NOT NULL, PRIMARY KEY (owner, symbol, t)) WITHOUT ROWID;
+   CREATE TABLE feed_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, owner TEXT REFERENCES users(id) ON DELETE CASCADE, origin TEXT NOT NULL, ok INTEGER NOT NULL, reason TEXT NOT NULL, instruments INTEGER NOT NULL, live INTEGER NOT NULL, delayed INTEGER NOT NULL, stale INTEGER NOT NULL, missing INTEGER NOT NULL, rejected INTEGER NOT NULL, oldest_s INTEGER, ms INTEGER NOT NULL);
+   CREATE INDEX feed_log_at ON feed_log(at);
+   CREATE TABLE conversation_context (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, body TEXT NOT NULL, updated_at TEXT NOT NULL);
+   CREATE TABLE risk_pending (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, body TEXT NOT NULL, from_day TEXT NOT NULL);
+   CREATE TABLE md_isin (symbol TEXT PRIMARY KEY, isin TEXT NOT NULL);`,
+  // 15: one row per reading of the feed: for every instrument, when it last traded and when we received that, plus what the source said about itself.
+  `CREATE TABLE feed_ages (at TEXT NOT NULL, owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, source TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (owner, at)) WITHOUT ROWID;`,
+  // 16: invited testers (beta.ts). Links are stored as hashes only. A person's rows go with their account; an invitation keeps only its label.
+  `CREATE TABLE invites (id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL, created_by TEXT REFERENCES users(id) ON DELETE SET NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT, used_by TEXT REFERENCES users(id) ON DELETE SET NULL, revoked_at TEXT);
+   CREATE TABLE password_resets (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+   CREATE TABLE consents (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, version TEXT NOT NULL, accepted_at TEXT NOT NULL, PRIMARY KEY (user_id, version)) WITHOUT ROWID;
+   CREATE TABLE feedback (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL, view TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL);`,
+  // 17: a person's own AI key (aikeys.ts), encrypted and bound to them.
+  `CREATE TABLE ai_keys (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, provider TEXT NOT NULL, key_enc TEXT NOT NULL, hint TEXT NOT NULL, model TEXT NOT NULL, models TEXT NOT NULL, created_at TEXT NOT NULL, checked_at TEXT, problem TEXT);`,
+  // 18: connected assistants (connectors.ts). nse = the owner allowed NSE data to be sent to this one; off unless they say so.
+  `CREATE TABLE connectors (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, host TEXT NOT NULL, client_hash TEXT NOT NULL, nse INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, last_used_at TEXT);
+   CREATE INDEX connectors_user ON connectors(user_id);
+   CREATE TABLE connector_codes (hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, client_hash TEXT NOT NULL, name TEXT NOT NULL, host TEXT NOT NULL, redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL, nse INTEGER NOT NULL, expires_at TEXT NOT NULL, used_by TEXT);
+   CREATE TABLE connector_tokens (hash TEXT PRIMARY KEY, connector_id TEXT NOT NULL REFERENCES connectors(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK (kind IN ('access','refresh')), expires_at TEXT NOT NULL, used_at TEXT);
+   CREATE INDEX connector_tokens_of ON connector_tokens(connector_id);
+   CREATE TABLE connector_calls (id TEXT PRIMARY KEY, connector_id TEXT REFERENCES connectors(id) ON DELETE SET NULL, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, at TEXT NOT NULL, tool TEXT NOT NULL, outcome TEXT NOT NULL, tokens INTEGER NOT NULL DEFAULT 0);
+   CREATE INDEX connector_calls_day ON connector_calls(user_id, at);`,
 ];
 
 export interface SavedAnalysisRow {
@@ -164,7 +236,7 @@ export interface UserProfile {
   plan: string; created_at: string; password_changed_at: string | null;
 }
 export interface AlertRow {
-  id: string; source: string; topic: string; event_time: string; title: string | null; message: string;
+  id: string; user_id: string | null; source: string; topic: string; event_time: string; title: string | null; message: string;
   priority: number | null; tags: string; received_at: string;
 }
 export interface NotificationRow {
@@ -248,17 +320,17 @@ export class Store {
     ).all() as unknown as (UserProfile & { disabled: number })[];
   }
 
-  // --- alerts (mirrored, read-only from TradeOS) + per-user acks ---------------
+  // --- alerts (mirrored, read-only from TradeOS), owner-scoped, + acks ----------
   /** Insert if new; returns true when the alert was not seen before. */
-  insertAlert(a: Omit<AlertRow, "received_at">): boolean {
+  insertAlert(a: Omit<AlertRow, "received_at" | "user_id"> & { user_id: string }): boolean {
     const r = this.db.prepare(
-      `INSERT OR IGNORE INTO alerts (id, source, topic, event_time, title, message, priority, tags, received_at)
-       VALUES (?,?,?,?,?,?,?,?,?)`,
-    ).run(a.id, a.source, a.topic, a.event_time, a.title, a.message, a.priority, a.tags, now());
+      `INSERT OR IGNORE INTO alerts (id, source, topic, event_time, title, message, priority, tags, received_at, user_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    ).run(a.id, a.source, a.topic, a.event_time, a.title, a.message, a.priority, a.tags, now(), a.user_id);
     return Number(r.changes) > 0;
   }
   listAlerts(userId: string, opts: { limit?: number; before?: string; from?: string; unacknowledged?: boolean; q?: string; minPriority?: number } = {}) {
-    const where: string[] = []; const args: (string | number)[] = [userId];
+    const where: string[] = ["a.user_id = ?"]; const args: (string | number)[] = [userId, userId];
     if (opts.before) { where.push("a.event_time < ?"); args.push(opts.before); }
     if (opts.from) { where.push("a.event_time >= ?"); args.push(opts.from); }
     if (opts.unacknowledged) where.push("k.alert_id IS NULL");
@@ -268,28 +340,28 @@ export class Store {
     return this.db.prepare(
       `SELECT a.*, k.acknowledged_at FROM alerts a
        LEFT JOIN alert_acks k ON k.alert_id = a.id AND k.user_id = ?
-       ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+       WHERE ${where.join(" AND ")}
        ORDER BY a.event_time DESC LIMIT ?`,
     ).all(...args) as unknown as (AlertRow & { acknowledged_at: string | null })[];
   }
   countUnacknowledgedAlerts(userId: string): number {
     return (this.db.prepare(
-      `SELECT COUNT(*) AS n FROM alerts a LEFT JOIN alert_acks k ON k.alert_id = a.id AND k.user_id = ? WHERE k.alert_id IS NULL`,
-    ).get(userId) as { n: number }).n;
+      `SELECT COUNT(*) AS n FROM alerts a LEFT JOIN alert_acks k ON k.alert_id = a.id AND k.user_id = ? WHERE a.user_id = ? AND k.alert_id IS NULL`,
+    ).get(userId, userId) as { n: number }).n;
   }
   acknowledgeAlerts(userId: string, ids: string[] | "all"): number {
     if (ids === "all") {
       return Number(this.db.prepare(
-        `INSERT OR IGNORE INTO alert_acks (user_id, alert_id, acknowledged_at) SELECT ?, id, ? FROM alerts`,
-      ).run(userId, now()).changes);
+        `INSERT OR IGNORE INTO alert_acks (user_id, alert_id, acknowledged_at) SELECT ?, id, ? FROM alerts WHERE user_id = ?`,
+      ).run(userId, now(), userId).changes);
     }
-    const stmt = this.db.prepare("INSERT OR IGNORE INTO alert_acks (user_id, alert_id, acknowledged_at) SELECT ?, id, ? FROM alerts WHERE id = ?");
+    const stmt = this.db.prepare("INSERT OR IGNORE INTO alert_acks (user_id, alert_id, acknowledged_at) SELECT ?, id, ? FROM alerts WHERE id = ? AND user_id = ?");
     let n = 0;
-    for (const id of ids) n += Number(stmt.run(userId, now(), id).changes);
+    for (const id of ids) n += Number(stmt.run(userId, now(), id, userId).changes);
     return n;
   }
-  latestAlert(): AlertRow | undefined {
-    return this.db.prepare("SELECT * FROM alerts ORDER BY event_time DESC LIMIT 1").get() as unknown as AlertRow | undefined;
+  latestAlert(userId: string): AlertRow | undefined {
+    return this.db.prepare("SELECT * FROM alerts WHERE user_id = ? ORDER BY event_time DESC LIMIT 1").get(userId) as unknown as AlertRow | undefined;
   }
 
   // --- notifications (Breakout-generated, owner-scoped) -----------------------
@@ -316,14 +388,14 @@ export class Store {
   deleteNotification(userId: string, id: string): boolean {
     return Number(this.db.prepare("DELETE FROM notifications WHERE id = ? AND user_id = ?").run(id, userId).changes) > 0;
   }
-  /** Users whose watchlists contain any of the given symbols (for alert → notification fan-out). */
-  usersWatching(symbols: string[]): { user_id: string; symbol: string }[] {
+  /** Which of the given symbols are on this user's own watchlists (for alert → notification). */
+  watchedSymbols(userId: string, symbols: string[]): string[] {
     if (!symbols.length) return [];
     const marks = symbols.map(() => "?").join(",");
-    return this.db.prepare(
-      `SELECT DISTINCT w.user_id, wi.symbol FROM watchlist_items wi JOIN watchlists w ON w.id = wi.watchlist_id
-       JOIN users u ON u.id = w.user_id WHERE u.disabled = 0 AND wi.symbol IN (${marks})`,
-    ).all(...symbols) as { user_id: string; symbol: string }[];
+    return (this.db.prepare(
+      `SELECT DISTINCT wi.symbol FROM watchlist_items wi JOIN watchlists w ON w.id = wi.watchlist_id
+       JOIN users u ON u.id = w.user_id WHERE u.disabled = 0 AND w.user_id = ? AND wi.symbol IN (${marks})`,
+    ).all(userId, ...symbols) as { symbol: string }[]).map((r) => r.symbol);
   }
 
   // --- saved analyses (per user, owner-scoped) ------------------------------------

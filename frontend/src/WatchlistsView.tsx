@@ -2,6 +2,7 @@
 // Breakout's own database. Distinct from TradeOS's scanned watchlist (W7
 // scores live in the Scanner view). Instruments are added from the TradeOS
 // F&O universe when connected, otherwise from the labelled sample catalogue.
+import { useAi } from "./native.ts";
 import { useCallback, useEffect, useMemo, useRef, useState, type FC, type FormEvent } from "react";
 import { api, ApiError, type Instrument, type WatchlistRecord } from "./api.ts";
 import { Empty, Modal, Panel, ago, useContextMenu, useSort, useToast } from "./ui.tsx";
@@ -43,7 +44,7 @@ const AddInstrument: FC<{ listName: string; existing: Set<string>; onAdd: (i: In
             return (
               <li key={`${i.exchange}:${i.symbol}`} role="option" aria-selected={k === idx} className={k === idx ? "on" : ""} onMouseEnter={() => setIdx(k)}>
                 <span><b>{i.symbol}</b> <span className="muted small">{i.exchange} · {i.name}</span></span>
-                <span className="palette-tag">{i.source === "tradeos" ? "TradeOS universe" : "sample"}</span>
+                <span className="palette-tag">{i.source === "tradeos" ? "TradeOS universe" : i.source === "nse" ? "NSE F&O" : "sample"}</span>
                 <button className="btn btn-sm" disabled={has || busy} onClick={() => add(i)}>{has ? "Added" : "Add"}</button>
               </li>
             );
@@ -57,6 +58,7 @@ const AddInstrument: FC<{ listName: string; existing: Set<string>; onAdd: (i: In
 };
 
 export const WatchlistsView: FC<{ nav: Nav; onListsChanged?: () => void }> = ({ nav, onListsChanged }) => {
+  const ai = useAi();
   const toast = useToast();
   const openMenu = useContextMenu();
   const [lists, setLists] = useState<WatchlistRecord[] | null>(null);
@@ -98,7 +100,7 @@ export const WatchlistsView: FC<{ nav: Nav; onListsChanged?: () => void }> = ({ 
   const rowMenu = (e: React.MouseEvent, i: { exchange: string; symbol: string; id: string }) => openMenu(e, [
     { label: "Open chart", onSelect: () => nav.chart(i) },
     { label: "Instrument analysis", onSelect: () => nav.analysis(i) },
-    { label: "Ask AI about this", onSelect: () => nav.ask(i) },
+    ...(ai ? [{ label: "Ask AI about this", onSelect: () => nav.ask(i) }] : []),
     { label: `Remove from ${active?.name ?? "list"}`, danger: true, onSelect: () => active && run("remove the instrument", () => api.removeWatchlistItem(active.id, i.id), `Removed ${i.symbol}`) },
   ]);
 

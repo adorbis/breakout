@@ -10,6 +10,10 @@ import {
   type SessionClock, type User, type ViewId, type WatchlistRecord,
 } from "./api.ts";
 import { navigate, useRoute } from "./router.ts";
+import { AiKeyView } from "./views/AiKey.tsx";
+import { AssistantsView } from "./views/Assistants.tsx";
+import { AiCtx, NativeCtx, PlansCtx } from "./native.ts";
+import { FeedbackButton } from "./views/Testers.tsx";
 import {
   ContextMenuProvider, Drawer, Dropdown, Empty, Modal, Pending, Splitter, StateChip, ToastProvider, Tone, ago, fmtWhen, useLoad, useToast, DataStateBadge, Change, fmtNum,
 } from "./ui.tsx";
@@ -22,23 +26,25 @@ import { ConnectionsView } from "./views/Connections.tsx";
 import { ResearchView } from "./views/ResearchView.tsx";
 import { JournalView } from "./views/JournalView.tsx";
 import { useBrowserNotifications } from "./notify.ts";
+import { BookView, NativeOverview, OpportunitiesView, PerformanceView, SourcesView, WarRoomView } from "./views/Market.tsx";
 
 // Heavy views (charting library, AI chat runtime) are split into their own chunks.
 const ChartView = lazy(() => import("./views/ChartView.tsx").then((m) => ({ default: m.ChartView })));
 const CopilotView = lazy(() => import("./views/CopilotView.tsx").then((m) => ({ default: m.CopilotView })));
 
 type Inst = { exchange: string; symbol: string };
-const NAV: { group: string; items: { id: ViewId; label: string; icon: string; admin?: boolean }[] }[] = [
+const NAV: { group: string; items: { id: ViewId; label: string; icon: string; admin?: boolean; market?: boolean; tradeos?: boolean; plans?: boolean; ai?: boolean; aikey?: boolean; assistants?: boolean }[] }[] = [
   { group: "Overview", items: [{ id: "dashboard", label: "Dashboard", icon: "◧" }, { id: "market", label: "Market overview", icon: "◔" }] },
-  { group: "Intelligence", items: [{ id: "scanner", label: "Scanner", icon: "◎" }, { id: "analysis", label: "Instrument analysis", icon: "◇" }, { id: "research", label: "Research", icon: "◈" }, { id: "positions", label: "Positions", icon: "▤" }] },
-  { group: "Workspace", items: [{ id: "chart", label: "Charts", icon: "▥" }, { id: "watchlists", label: "Watchlists", icon: "☰" }, { id: "journal", label: "Journal", icon: "▦" }, { id: "alerts", label: "Alerts", icon: "⚑" }, { id: "copilot", label: "AI Chat", icon: "✦" }] },
-  { group: "Account", items: [{ id: "notifications", label: "Notifications", icon: "◉" }, { id: "connections", label: "Connections", icon: "⇄" }, { id: "profile", label: "Profile", icon: "☺" }, { id: "settings", label: "Settings", icon: "⚙" }, { id: "account", label: "Subscription", icon: "◈" }, { id: "admin", label: "Admin", icon: "▣", admin: true }] },
+  { group: "Trading", items: [{ id: "opportunities", label: "Opportunities", icon: "◆", market: true, plans: true }, { id: "warroom", label: "War room", icon: "✪", market: true }, { id: "book", label: "Positions & risk", icon: "▤", market: true }, { id: "performance", label: "Results", icon: "▲", market: true }] },
+  { group: "Intelligence", items: [{ id: "scanner", label: "Scanner", icon: "◎", tradeos: true }, { id: "analysis", label: "Instrument analysis", icon: "◇" }, { id: "research", label: "Research", icon: "◈" }, { id: "positions", label: "Positions", icon: "▤", tradeos: true }] },
+  { group: "Workspace", items: [{ id: "chart", label: "Charts", icon: "▥" }, { id: "watchlists", label: "Watchlists", icon: "☰" }, { id: "journal", label: "Journal", icon: "▦" }, { id: "alerts", label: "Alerts", icon: "⚑" }, { id: "copilot", label: "AI Chat", icon: "✦", ai: true }] },
+  { group: "Account", items: [{ id: "notifications", label: "Notifications", icon: "◉" }, { id: "connections", label: "Connections", icon: "⇄" }, { id: "aikey", label: "AI key", icon: "✧", aikey: true }, { id: "assistants", label: "Connected assistants", icon: "⌁", assistants: true }, { id: "sources", label: "Data status", icon: "≋", market: true }, { id: "profile", label: "Profile", icon: "☺" }, { id: "settings", label: "Settings", icon: "⚙" }, { id: "account", label: "Your access", icon: "◈" }, { id: "admin", label: "Admin", icon: "▣", admin: true }] },
 ];
 const ALL_VIEWS = NAV.flatMap((g) => g.items);
 const viewHref = (v: ViewId, i?: Inst | null) => `/app/${v}${i ? `?exchange=${encodeURIComponent(i.exchange)}&symbol=${encodeURIComponent(i.symbol)}` : ""}`;
 
 // --- instrument palette ----------------------------------------------------------------
-const Palette: FC<{ open: boolean; onClose: () => void; onPick: (i: Instrument) => void; onView: (v: ViewId) => void; isAdmin: boolean }> = ({ open, onClose, onPick, onView, isAdmin }) => {
+const Palette: FC<{ open: boolean; onClose: () => void; onPick: (i: Instrument) => void; onView: (v: ViewId) => void; isAdmin: boolean; plans: boolean }> = ({ open, onClose, onPick, onView, isAdmin, plans }) => {
   const [q, setQ] = useState("");
   const [res, setRes] = useState<Instrument[]>([]);
   const [src, setSrc] = useState("");
@@ -49,7 +55,7 @@ const Palette: FC<{ open: boolean; onClose: () => void; onPick: (i: Instrument) 
     const t = setTimeout(() => { api.searchInstruments(q).then((r) => { setRes(r.results); setSrc(r.source); setIdx(0); }).catch(() => setRes([])); }, 120);
     return () => clearTimeout(t);
   }, [q, open]);
-  const views = q.length > 0 ? ALL_VIEWS.filter((v) => (!v.admin || isAdmin) && v.label.toLowerCase().includes(q.toLowerCase())) : [];
+  const views = q.length > 0 ? ALL_VIEWS.filter((v) => (!v.admin || isAdmin) && (!v.plans || plans) && v.label.toLowerCase().includes(q.toLowerCase())) : [];
   const items: ({ kind: "i"; i: Instrument } | { kind: "v"; v: ViewId; label: string })[] = [
     ...res.map((i) => ({ kind: "i" as const, i })), ...views.map((v) => ({ kind: "v" as const, v: v.id, label: v.label })),
   ];
@@ -71,13 +77,13 @@ const Palette: FC<{ open: boolean; onClose: () => void; onPick: (i: Instrument) 
           <li key={it.kind === "i" ? `${it.i.exchange}:${it.i.symbol}` : `v:${it.v}`} role="option" aria-selected={k === idx}
             className={k === idx ? "on" : ""} onMouseEnter={() => setIdx(k)} onMouseDown={(e) => { e.preventDefault(); choose(k); }}>
             {it.kind === "i" ? <><b>{it.i.symbol}</b> <span className="muted">{it.i.exchange} · {it.i.name}</span>
-              <span className="palette-tag">{it.i.source === "tradeos" ? "TradeOS universe" : "sample"}</span></>
+              <span className="palette-tag">{it.i.source === "tradeos" ? "TradeOS universe" : it.i.source === "nse" ? "NSE F&O" : "sample"}</span></>
               : <><span className="palette-tag">view</span> {it.label}</>}
           </li>
         ))}
         {items.length === 0 && <li className="muted">No matches.</li>}
       </ul>
-      <p className="muted small">{src === "sample" ? "Sample catalogue only — the TradeOS universe is not connected." : src ? "TradeOS F&O universe plus the bundled sample." : ""} ↑↓ to move, Enter to open, Esc to close.</p>
+      <p className="muted small">{src === "nse+sample" ? "NSE F&O stocks, from the exchange's own list." : src === "sample" ? "Sample catalogue only — the TradeOS universe is not connected." : src ? "TradeOS F&O universe plus the bundled sample." : ""} ↑↓ to move, Enter to open, Esc to close.</p>
     </Modal>
   );
 };
@@ -132,7 +138,7 @@ const QuoteCell: FC<{ exchange: string; symbol: string }> = ({ exchange, symbol 
   );
 };
 
-const ContextPanel: FC<{ instrument: Inst | null; nav: Nav; onClose: () => void; quotes: boolean }> = ({ instrument, nav, onClose, quotes }) => {
+const ContextPanel: FC<{ instrument: Inst | null; nav: Nav; onClose: () => void; quotes: boolean; ai: boolean }> = ({ instrument, nav, onClose, quotes, ai }) => {
   const lists = useLoad<{ watchlists: WatchlistRecord[] }>(api.watchlists, 60);
   const [sel, setSel] = useState<string>("");
   const wl = lists.data?.watchlists ?? [];
@@ -148,7 +154,7 @@ const ContextPanel: FC<{ instrument: Inst | null; nav: Nav; onClose: () => void;
             <button className="btn btn-sm" onClick={() => nav.chart(instrument)}>Chart</button>
             <button className="btn btn-sm" onClick={() => nav.analysis(instrument)}>Analysis</button>
             <button className="btn btn-sm" onClick={() => nav.research(instrument)}>Research</button>
-            <button className="btn btn-sm" onClick={() => nav.ask(instrument)}>Ask AI</button>
+            {ai && <button className="btn btn-sm" onClick={() => nav.ask(instrument)}>Ask AI</button>}
             <button className="btn btn-sm" onClick={() => nav.addToWatchlist(instrument)}>+ List</button>
           </div>
         </> : <div className="muted small">None — press / to search.</div>}
@@ -168,7 +174,7 @@ const ContextPanel: FC<{ instrument: Inst | null; nav: Nav; onClose: () => void;
             {cur.items.length === 0 && <li className="muted small">Empty list.</li>}
           </ul>
         )}
-        <p className="muted small">{quotes ? "Quotes via the read-only market-data adapter (first 25 symbols, refreshed every minute). The badge shows whether a price is live or from the last session." : "Prices appear here once the market-data adapter is connected."}</p>
+        <p className="muted small">{quotes ? "Quotes via the read-only market-data adapter (first 25 symbols, refreshed every minute). The badge shows whether a price is live or from the last session." : ai ? "Prices appear here once the market-data adapter is connected." : "This test has no live prices, so none are shown here."}</p>
       </section>
     </aside>
   );
@@ -204,7 +210,7 @@ const Shell: FC<{ user: User; onLogout: () => void }> = ({ user, onLogout }) => 
   const [palette, setPalette] = useState<null | ((i: Inst) => void)>(null);
   const [addTarget, setAddTarget] = useState<(Inst & { instrument_key?: string | null }) | null>(null);
   const [integOpen, setIntegOpen] = useState(false);
-  const [askAbout, setAskAbout] = useState<(Inst & { nonce: number }) | null>(null);
+  const [askAbout, setAskAbout] = useState<(Inst & { nonce: number; skill?: string }) | null>(null);
   const clock = useLoad<SessionClock>(api.sessionClock, 30);
   const integ = useLoad<IntegrationsReport>(api.integrations, 60);
   const badges = useLoad(api.badges, 30);
@@ -240,8 +246,14 @@ const Shell: FC<{ user: User; onLogout: () => void }> = ({ user, onLogout }) => 
   // Route → view + instrument.
   const segs = route.path.split("/").filter(Boolean);
   const requested = (segs[1] ?? "") as ViewId;
+  const native = Boolean(config?.marketAllowed && !config.bridgeEnabled);
+  // TradeOS-only pages have a Breakout equivalent when TradeOS is not connected.
+  const swap = (v: ViewId): ViewId => (native && v === "scanner" ? (config?.plansAllowed ? "opportunities" : "market") : native && v === "positions" ? "book" : v);
+  const mk = useLoad(() => (native ? api.mkStatus() : Promise.resolve(null)), 60, [native]);
+  const mkBad = mk.data?.sources.filter((s) => s.state === "error").length ?? 0;
+  const plans = config?.plansAllowed ?? true;
   const known = ALL_VIEWS.find((v) => v.id === requested && (!v.admin || isAdmin));
-  const view: ViewId = known ? requested : prefs?.default_view ?? "dashboard";
+  const view: ViewId = swap(known ? requested : prefs?.default_view ?? "dashboard");
   const qsym = route.query.get("symbol");
   const instrument: Inst | null = qsym ? { exchange: (route.query.get("exchange") ?? "NSE").toUpperCase(), symbol: qsym.toUpperCase() } : prefs?.last_instrument ?? null;
   useEffect(() => { if (!known && prefs) navigate(viewHref(prefs.default_view, instrument), { replace: true }); }, [known, prefs]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -257,12 +269,12 @@ const Shell: FC<{ user: User; onLogout: () => void }> = ({ user, onLogout }) => 
     research: (i) => go("research", { exchange: i.exchange, symbol: i.symbol }),
     ask: (i) => { setAskAbout({ exchange: i.exchange, symbol: i.symbol, nonce: Date.now() }); go("copilot", { exchange: i.exchange, symbol: i.symbol }); },
     addToWatchlist: (i) => setAddTarget(i),
-    go: (v) => go(v as ViewId),
+    go: (v) => { const [id, s] = v.split(":"); go(id as ViewId, s ? { exchange: "NSE", symbol: s } : undefined); },
   }), [go]);
   /** Open one AI conversation (from the Journal or Research); the Copilot reads ?conversation=. */
   const openConversation = useCallback((id: string) => { navigate(`/app/copilot?conversation=${encodeURIComponent(id)}`); setMobileNav(false); }, []);
   // Instrument picks stay in views that show an instrument; elsewhere they open the chart.
-  const openPalette = useCallback((cb?: (i: Inst) => void) => setPalette(() => cb ?? ((i: Inst) => go(view === "chart" || view === "analysis" || view === "copilot" || view === "research" ? view : "chart", i))), [go, view]);
+  const openPalette = useCallback((cb?: (i: Inst) => void) => setPalette(() => cb ?? ((i: Inst) => go(view === "chart" || view === "analysis" || view === "copilot" || view === "research" || view === "warroom" ? view : "chart", i))), [go, view]);
 
   // Keyboard: "/" or Ctrl/Cmd+K → instrument switcher; "." → AI Chat; "[" → collapse sidebar.
   useEffect(() => {
@@ -280,7 +292,7 @@ const Shell: FC<{ user: User; onLogout: () => void }> = ({ user, onLogout }) => 
   if (!prefs) return <div className="loading">Loading workspace…</div>;
   const collapsed = prefs.sidebar_collapsed;
   const rightW = prefs.panel_sizes.right ?? 300;
-  const rightOpen = prefs.right_panel_open && !["copilot", "admin"].includes(view);
+  const rightOpen = prefs.right_panel_open && !["copilot", "admin", "opportunities", "warroom", "book"].includes(view);
   const refresh = prefs.auto_refresh_seconds;
   const badge = (id: ViewId) => (id === "alerts" ? badges.data?.alerts_unacknowledged : id === "notifications" ? badges.data?.notifications_unread : 0) || 0;
   const integSummary = integ.data?.summary;
@@ -289,27 +301,34 @@ const Shell: FC<{ user: User; onLogout: () => void }> = ({ user, onLogout }) => 
 
   let body: ReactNode;
   switch (view) {
-    case "dashboard": body = <DashboardView nav={nav} clock={clock.data} refreshSeconds={refresh} displayName={displayName} prefs={prefs} savePrefs={savePrefs} onPick={() => openPalette((i) => go("analysis", i))} />; break;
-    case "market": body = <MarketView refreshSeconds={refresh} clock={clock.data} onOpen={(v) => go(v)} />; break;
-    case "scanner": body = <ScannerView nav={nav} refreshSeconds={refresh} />; break;
+    case "opportunities": body = plans ? <OpportunitiesView nav={nav} /> : <Empty title="Trade ideas are switched off in this test">Breakout does not suggest trades here. Use the War room to check your own plan against your limits.</Empty>; break;
+    case "warroom": body = <WarRoomView nav={nav} symbol={instrument?.symbol ?? null} onPick={() => openPalette((i) => go("warroom", i))} aiReady={Boolean(config?.gatewayConfigured)} onAsk={(skill, s) => { setAskAbout({ exchange: "NSE", symbol: s ?? "", skill, nonce: Date.now() }); go("copilot"); }} />; break;
+    case "book": body = <BookView focus={null} />; break;
+    case "performance": body = <PerformanceView />; break;
+    case "sources": body = <SourcesView />; break;
+    case "dashboard": body = <DashboardView native={config?.marketAllowed ? <NativeOverview nav={nav} compact /> : null} nav={nav} isAdmin={isAdmin} clock={clock.data} refreshSeconds={refresh} displayName={displayName} prefs={prefs} savePrefs={savePrefs} onPick={() => openPalette((i) => go("analysis", i))} />; break;
+    case "market": body = config?.marketAllowed && !config.bridgeEnabled ? <div className="view grid-auto"><NativeOverview nav={nav} /></div> : <MarketView native={config?.marketAllowed ? <NativeOverview nav={nav} /> : null} refreshSeconds={refresh} clock={clock.data} onOpen={(v) => go(v)} />; break;
+    case "scanner": body = <ScannerView nav={nav} refreshSeconds={refresh} isAdmin={isAdmin} />; break;
     case "analysis": body = <div className="view"><InstrumentWorkspace instrument={instrument} onPick={() => openPalette((i) => go("analysis", i))} nav={nav} prefs={prefs} savePrefs={savePrefs} /></div>; break;
-    case "positions": body = <PositionsPage refreshSeconds={refresh} />; break;
+    case "positions": body = <PositionsPage refreshSeconds={refresh} isAdmin={isAdmin} />; break;
     case "research": body = <ResearchView instrument={instrument} nav={nav} onPick={() => openPalette((i) => go("research", i))} onOpenConversation={openConversation} />; break;
     case "journal": body = <JournalView nav={nav} onOpenConversation={openConversation} />; break;
     case "connections": body = <ConnectionsView isAdmin={isAdmin} onOpen={(v) => go(v)} />; break;
-    case "chart": body = <ChartView prefs={prefs} savePrefs={savePrefs} focus={instrument} pick={(cb) => openPalette(cb)} />; break;
+    case "chart": body = <ChartView key={native ? "n" : "t"} prefs={prefs} savePrefs={savePrefs} focus={instrument} pick={(cb) => openPalette(cb)} />; break;
     case "watchlists": body = <div className="view"><WatchlistsView nav={nav} /></div>; break;
     case "alerts": body = <AlertsView minPriority={prefs.alert_min_priority} onMinPriority={(n) => savePrefs({ alert_min_priority: n })} onBadges={badges.refresh} />; break;
+    case "aikey": body = config && !config.aiKeyAllowed ? <Empty title="AI keys are not switched on yet">You will be able to add your own AI key here later.</Empty> : <AiKeyView onChanged={() => { api.config().then(setConfig).catch(() => {}); }} onOpen={go} />; break;
+    case "assistants": body = config && !config.connectorsAllowed ? <Empty title="Not switched on">Connecting AI assistants is not switched on for this account.</Empty> : <AssistantsView onOpen={go} />; break;
     case "copilot": body = <CopilotView config={config} instrument={instrument} askAbout={askAbout} openId={route.query.get("conversation")} historyWidth={prefs.panel_sizes.chat_history ?? 280} onHistoryWidth={(n) => savePrefs({ panel_sizes: { ...prefs.panel_sizes, chat_history: n } })} onAnalyse={(i) => nav.analysis(i)} />; break;
     case "notifications": body = <NotificationsView onBadges={badges.refresh} onOpenAlerts={() => go("alerts")} />; break;
-    case "profile": body = <ProfileView onProfile={setProfile} />; break;
+    case "profile": body = <ProfileView onProfile={setProfile} onGone={() => window.location.assign("/")} />; break;
     case "settings": body = <div className="view"><SettingsView username={user.username} config={config} preferences={prefs} onPreferences={setPrefs} onLogout={onLogout} /></div>; break;
     case "account": body = <AccountView />; break;
     case "admin": body = isAdmin ? <AdminView /> : <Empty title="Administrator access required" />; break;
   }
 
   return (
-    <div className={`term${collapsed ? " term-collapsed" : ""}${mobileNav ? " term-mobile-nav" : ""}`}
+    <NativeCtx.Provider value={native}><PlansCtx.Provider value={plans}><AiCtx.Provider value={!config?.testerBeta || config.gatewayConfigured}><div className={`term${collapsed ? " term-collapsed" : ""}${mobileNav ? " term-mobile-nav" : ""}`}
       style={{ gridTemplateColumns: `${collapsed ? 56 : 220}px 1fr${rightOpen ? ` 6px ${rightW}px` : ""}` }}>
       <aside className="tsidebar" aria-label="Navigation">
         <div className="tbrand">
@@ -317,10 +336,10 @@ const Shell: FC<{ user: User; onLogout: () => void }> = ({ user, onLogout }) => 
           {!collapsed && <span className="tbrand-name"><span className="brand-mark">▲</span> Breakout</span>}
         </div>
         <nav className="tnav">
-          {NAV.map((g) => (
+          {NAV.filter((g) => g.group !== "Trading" || config?.marketAllowed).map((g) => (
             <div key={g.group} className="tnav-group">
               {!collapsed && <div className="tnav-label">{g.group}</div>}
-              {g.items.filter((i) => !i.admin || isAdmin).map((i) => (
+              {g.items.filter((i) => (!i.admin || isAdmin) && (!i.market || config?.marketAllowed) && (!i.plans || plans) && (!i.aikey || config?.aiKeyAllowed) && (!i.assistants || config?.connectorsAllowed) && (!i.ai || !config?.testerBeta || config.gatewayConfigured) && (!i.tradeos || !config?.marketAllowed || config.bridgeEnabled)).map((i) => (
                 <a key={i.id} href={viewHref(i.id, instrument)} className={`tnav-item${view === i.id ? " on" : ""}`} aria-current={view === i.id ? "page" : undefined} title={collapsed ? i.label : undefined}
                   onClick={(e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(i.id); }}>
                   <span className="tnav-icon" aria-hidden>{i.icon}</span>{!collapsed && <span className="tnav-text">{i.label}</span>}
@@ -341,16 +360,18 @@ const Shell: FC<{ user: User; onLogout: () => void }> = ({ user, onLogout }) => 
           <h1 className="ttitle">{ALL_VIEWS.find((v) => v.id === view)?.label}</h1>
           <div className="ttop-right">
             {clock.data && <span className="chip-session"><Tone tone={clock.data.phase === "open" ? "ok" : clock.data.phase === "pre_open" || clock.data.phase === "post_close" ? "warn" : "off"} title={clock.data.limitations.join(" ")}>{clock.data.label}</Tone></span>}
+            {native ? <button className="chip-btn" onClick={() => go("sources")} title="Data status"><Tone tone={!mk.data ? "off" : mkBad || !mk.data.analysis_for || mk.data.analysis_for !== mk.data.expected || (mk.data.market_open && mk.data.data.live !== "live") ? "warn" : "ok"}>{!mk.data ? "Data status" : mkBad ? `${mkBad} data problem${mkBad > 1 ? "s" : ""}` : mk.data.analysis_for ? mk.data.market_open && mk.data.data.live === "live" ? "Live prices" : mk.data.market_open && mk.data.data.live === "delayed" ? `Prices ${mk.data.data.typical_age_s ?? "?"}s old` : `${mk.data.market_open ? "Not live: " : "Data: "}close of ${mk.data.analysis_for}` : "Data loading"}</Tone></button> :
             <button className="chip-btn" onClick={() => setIntegOpen(true)} title="Integration health">
               <Tone tone={integTone}>{integSummary ? `${integSummary.connected} ok · ${integSummary.degraded_or_stale} degraded` : "Integrations"}</Tone>
-            </button>
+            </button>}
+            {config?.testerBeta && <FeedbackButton view={view} />}
             <button className="icon-btn tbell" onClick={() => go("alerts")} aria-label={`Alerts, ${badges.data?.alerts_unacknowledged ?? 0} unacknowledged`} title="Alerts">⚑{(badges.data?.alerts_unacknowledged ?? 0) > 0 && <span className="badge">{badges.data!.alerts_unacknowledged}</span>}</button>
             <button className="icon-btn tbell" onClick={() => go("notifications")} aria-label={`Notifications, ${badges.data?.notifications_unread ?? 0} unread`} title="Notifications">◉{(badges.data?.notifications_unread ?? 0) > 0 && <span className="badge">{badges.data!.notifications_unread}</span>}</button>
             {!["copilot", "admin"].includes(view) && <button className="icon-btn" onClick={() => savePrefs({ right_panel_open: !prefs.right_panel_open })} aria-pressed={prefs.right_panel_open} aria-label="Toggle context panel" title="Context panel">◨</button>}
             <Dropdown label={<>{displayName} ▾</>} align="right" items={[
               { label: "Profile", onSelect: () => go("profile") },
               { label: "Settings", onSelect: () => go("settings") },
-              { label: "Subscription", onSelect: () => go("account") },
+              { label: "Your access", onSelect: () => go("account") },
               ...(isAdmin ? [{ label: "Admin", onSelect: () => go("admin") }] : []),
               { label: `Theme: ${prefs.theme}`, hint: "cycle", onSelect: () => savePrefs({ theme: prefs.theme === "system" ? "dark" : prefs.theme === "dark" ? "light" : "system" }) },
               { label: "Sign out", danger: true, onSelect: onLogout },
@@ -362,15 +383,15 @@ const Shell: FC<{ user: User; onLogout: () => void }> = ({ user, onLogout }) => 
           <span>Read-only · no order placement</span>
           {clock.data && <span>IST {fmtWhen(clock.data.now_ist)}</span>}
           {integ.data && <span>Health checked {ago(integ.data.checked_at)}</span>}
-          <span><kbd>/</kbd> search · <kbd>.</kbd> AI Chat · <kbd>[</kbd> sidebar</span>
+          <span><kbd>/</kbd> search · {(!config?.testerBeta || config.gatewayConfigured) && <><kbd>.</kbd> AI Chat · </>}<kbd>[</kbd> sidebar</span>
         </footer>
       </div>
       {rightOpen && <Splitter size={rightW} onSize={(n) => savePrefs({ panel_sizes: { ...prefs.panel_sizes, right: n } })} min={220} max={520} side="right" label="Resize context panel" />}
-      {rightOpen && <ContextPanel instrument={instrument} nav={nav} quotes={Boolean(config?.marketdataConfigured)} onClose={() => savePrefs({ right_panel_open: false })} />}
-      <Palette open={Boolean(palette)} onClose={() => setPalette(null)} isAdmin={isAdmin}
+      {rightOpen && <ContextPanel instrument={instrument} nav={nav} ai={!config?.testerBeta || config.gatewayConfigured} quotes={Boolean(config?.marketdataConfigured)} onClose={() => savePrefs({ right_panel_open: false })} />}
+      <Palette open={Boolean(palette)} onClose={() => setPalette(null)} isAdmin={isAdmin} plans={plans}
         onPick={(i) => { palette?.({ exchange: i.exchange, symbol: i.symbol }); }} onView={(v) => go(v)} />
       <AddToWatchlist target={addTarget} onClose={() => setAddTarget(null)} />
       <IntegrationDrawer open={integOpen} onClose={() => setIntegOpen(false)} report={integ.data} onRefresh={integ.refresh} isAdmin={isAdmin} />
-    </div>
+    </div></AiCtx.Provider></PlansCtx.Provider></NativeCtx.Provider>
   );
 };

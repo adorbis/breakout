@@ -18,6 +18,10 @@ export async function startMockGateway() {
       res.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "Invalid API key", type: "authentication_error" } }));
       return;
     }
+    if (req.method === "GET") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: "adorbis/quick" }, { id: "adorbis/writing" }, { id: "someone-elses-model" }] }));
+      return;
+    }
     const lastUser = [...(body.messages ?? [])].reverse().find((m: any) => m.role === "user");
     const text: string = typeof lastUser?.content === "string" ? lastUser.content
       : (lastUser?.content ?? []).map((p: any) => p.text ?? "").join("");
@@ -50,6 +54,14 @@ export async function startMockGateway() {
     const words = marker === "slow"
       ? Array.from({ length: 40 }, (_, i) => `w${i} `)
       : ["Hello", " from", " mock", " gateway."];
+    if (marker === "advice" || marker === "reasoning") {
+      const say = marker === "advice" ? ["The close was", " 2450. You sho", "uld bu", "y RELIANCE now", ". Target 2600."] : ["The close was 2450."];
+      if (marker === "reasoning") send({ ...base, choices: [{ index: 0, delta: { role: "assistant", reasoning_content: "I think they should buy it" }, finish_reason: null }] });
+      for (const w of say) send({ ...base, choices: [{ index: 0, delta: { content: w }, finish_reason: null }] });
+      send({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
+      res.end("data: [DONE]\n\n");
+      return;
+    }
     const delay = marker === "slow" ? 100 : 30;
     send({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }] });
     for (const w of words) {

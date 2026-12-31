@@ -13,6 +13,7 @@
 //     is labelled source: "demo" so synthetic bars can never be mistaken for
 //     market data.
 
+import { calendarKnown, isHoliday, istDate } from "./market/calendar.ts";
 export interface Instrument {
   exchange: string;
   symbol: string;
@@ -95,8 +96,10 @@ function istParts(d = new Date()): { h: number; m: number; dow: number; ist: str
 export function sessionClock(now: Date = new Date()): SessionClock {
   const { h, m, dow, ist } = istParts(now);
   const mins = h * 60 + m;
-  const limitations = ["NSE exchange holidays are not known to Breakout; a holiday weekday shows as a regular session."];
+  const day = istDate(now.getTime()), known = calendarKnown(day);
+  const limitations = known ? [] : ["NSE holidays for this year are not listed in Breakout; a holiday weekday shows as a regular session."];
   if (dow === 0 || dow === 6) return { phase: "weekend", now_ist: ist, label: "Weekend — market closed", limitations };
+  if (isHoliday(day)) return { phase: "closed", now_ist: ist, label: "Exchange holiday — market closed", limitations };
   if (mins >= 9 * 60 && mins < 9 * 60 + 15) return { phase: "pre_open", now_ist: ist, label: "Pre-open (09:00–09:15 IST)", limitations };
   if (mins >= 9 * 60 + 15 && mins < 15 * 60 + 30) return { phase: "open", now_ist: ist, label: "Market open (09:15–15:30 IST)", limitations };
   if (mins >= 15 * 60 + 30 && mins < 16 * 60) return { phase: "post_close", now_ist: ist, label: "Post-close (15:30–16:00 IST)", limitations };

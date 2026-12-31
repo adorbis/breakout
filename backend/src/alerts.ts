@@ -2,10 +2,14 @@
 // (topic name is deployment configuration: NTFY_TOPIC).
 //
 // Breakout polls `GET {NTFY_BASE_URL}/{topic}/json?poll=1&since=<cursor>`,
-// stores each message once (id-keyed), and keeps per-user acknowledgement
-// state. Alert PRODUCTION stays in TradeOS: Breakout never publishes to the
+// stores each message once (id-keyed) FOR ONE ACCOUNT, and keeps that
+// account's acknowledgement state. The topic can carry the owner's trades, so
+// it belongs to the administrator named in NTFY_ALERT_OWNER and no other user
+// can read, count, acknowledge or be notified about its alerts. Without a
+// valid owner the topic is not read.
+// Alert PRODUCTION stays in TradeOS: Breakout never publishes to the
 // topic and never rewrites an alert's text. When an alert names a symbol that
-// is on a user's Breakout watchlist, that user also gets an in-app
+// is on the owner's Breakout watchlist, the owner also gets an in-app
 // notification pointing at it.
 //
 // The topic requires a read credential (ntfy answered 403 without one during
@@ -34,7 +38,12 @@ export interface AlertsStatus {
 export interface AlertsPoller {
   configured: boolean;
   pollOnce(): Promise<AlertsStatus>;
+  /** Full status, for administrators and the integration report. */
   status(): AlertsStatus;
+  /** The account the topic belongs to, or null when none is set or it is not an active administrator. */
+  ownerId(): string | null;
+  /** What one user may know: the owner sees the full status, everyone else that nothing is connected. */
+  statusFor(userId: string): AlertsStatus;
   start(): void;
   stop(): void;
 }
@@ -63,15 +72,24 @@ export function symbolTokens(text: string): string[] {
 export function createAlertsPoller(cfg: Config, store: Store, fetchImpl: typeof fetch = fetch, now: () => number = Date.now): AlertsPoller {
   const base = cfg.NTFY_BASE_URL?.replace(/\/+$/, "");
   const privateOk = base ? isPrivateHost(new URL(base).hostname) : false;
-  const configured = Boolean(base) && privateOk;
+  const ownerName = cfg.NTFY_ALERT_OWNER?.trim() || null;
+  const configured = Boolean(base) && privateOk && ownerName !== null;
+  // Only the server CLI grants the admin role, so registering the owner's
+  // username first cannot capture the alerts.
+  const ownerId = (): string | null => {
+    const u = ownerName ? store.findUserByName(ownerName) : undefined;
+    return u && u.role === "admin" && !u.disabled ? u.id : null;
+  };
+  const startOwner = ownerId();
   let timer: NodeJS.Timeout | null = null;
   let running = false;
   const st: AlertsStatus = {
     state: configured ? "starting" : "not_configured",
     reason: !base ? "Alert subscription is not configured (NTFY_BASE_URL unset)."
-      : !privateOk ? "NTFY_BASE_URL must be a loopback/private address." : null,
+      : !privateOk ? "NTFY_BASE_URL must be a loopback/private address."
+      : ownerName === null ? "NTFY_ALERT_OWNER is unset: the topic has no owner, so it is not read." : null,
     topic: cfg.NTFY_TOPIC, last_poll_at: null, last_success_at: null, received_last_poll: 0,
-    latest_alert_at: store.latestAlert()?.event_time ?? null,
+    latest_alert_at: (startOwner && store.latestAlert(startOwner)?.event_time) || null,
   };
 
   const fail = (reason: string) => { st.state = "unavailable"; st.reason = reason; st.received_last_poll = 0; log.warn("alerts.poll_failed", { reason }); return { ...st }; };
@@ -79,6 +97,8 @@ export function createAlertsPoller(cfg: Config, store: Store, fetchImpl: typeof 
   async function pollOnce(): Promise<AlertsStatus> {
     if (!configured) return { ...st };
     st.last_poll_at = new Date(now()).toISOString();
+    const owner = ownerId();
+    if (!owner) return fail("NTFY_ALERT_OWNER does not name an active administrator account; the topic was not read.");
     const since = store.getKv(CURSOR_KEY) ?? "24h";
     const url = `${base}/${encodeURIComponent(cfg.NTFY_TOPIC)}/json?poll=1&since=${encodeURIComponent(since)}`;
     let res: Response;
@@ -100,25 +120,25 @@ export function createAlertsPoller(cfg: Config, store: Store, fetchImpl: typeof 
     for (const m of msgs) {
       const event_time = new Date(m.time * 1000).toISOString();
       const isNew = store.insertAlert({
-        id: m.id, source: ALERT_SOURCE, topic: cfg.NTFY_TOPIC, event_time, title: m.title ?? null,
+        id: m.id, user_id: owner, source: ALERT_SOURCE, topic: cfg.NTFY_TOPIC, event_time, title: m.title ?? null,
         message: m.message ?? "", priority: m.priority ?? null, tags: JSON.stringify(m.tags ?? []),
       });
       if (!isNew) continue;
       fresh++;
-      for (const w of store.usersWatching(symbolTokens(`${m.title ?? ""} ${m.message ?? ""}`))) {
+      for (const symbol of store.watchedSymbols(owner, symbolTokens(`${m.title ?? ""} ${m.message ?? ""}`))) {
         // Per-user notification settings: the switch and the minimum priority.
-        const prefs = store.getPreferences(w.user_id) ?? {};
+        const prefs = store.getPreferences(owner) ?? {};
         if (prefs.notify_watchlist_alerts === false) continue;
         const minPriority = typeof prefs.alert_min_priority === "number" ? prefs.alert_min_priority : 1;
         if ((m.priority ?? 3) < minPriority) continue;
-        store.addNotification({ user_id: w.user_id, kind: "alert_watchlist", title: `TradeOS alert mentions ${w.symbol}`,
+        store.addNotification({ user_id: owner, kind: "alert_watchlist", title: `TradeOS alert mentions ${symbol}`,
           body: (m.title ?? m.message ?? "").slice(0, 200), ref: m.id });
       }
     }
     const last = msgs.at(-1);
     if (last) store.setKv(CURSOR_KEY, last.id);
     st.state = "connected"; st.reason = null; st.last_success_at = st.last_poll_at; st.received_last_poll = fresh;
-    st.latest_alert_at = store.latestAlert()?.event_time ?? st.latest_alert_at;
+    st.latest_alert_at = store.latestAlert(owner)?.event_time ?? st.latest_alert_at;
     return { ...st };
   }
 
@@ -126,6 +146,11 @@ export function createAlertsPoller(cfg: Config, store: Store, fetchImpl: typeof 
     configured,
     pollOnce,
     status: () => ({ ...st }),
+    ownerId,
+    statusFor: (userId) => (ownerId() === userId ? { ...st } : {
+      state: "not_configured", reason: "No alert source is connected to your account.", topic: "",
+      last_poll_at: null, last_success_at: null, received_last_poll: 0, latest_alert_at: null,
+    }),
     start() {
       if (!configured || timer) return;
       const tick = () => {

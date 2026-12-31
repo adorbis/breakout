@@ -6,6 +6,7 @@ import { loadConfig } from "./config.ts";
 import { Store } from "./db.ts";
 import { createGateway } from "./gateway.ts";
 import { createApp } from "./app.ts";
+import { startBackups } from "./beta.ts";
 import { configureLogger, log, registerSecret } from "./log.ts";
 
 const cfg = loadConfig();
@@ -14,12 +15,15 @@ registerSecret(cfg.ADORBIS_API_KEY);
 registerSecret(cfg.TRADEOS_SERVICE_TOKEN);
 registerSecret(cfg.NTFY_TOKEN);
 registerSecret(cfg.MARKETDATA_ADAPTER_HMAC_KEY);
+registerSecret(cfg.BREAKOUT_SECRET_KEY);
 
 const store = new Store(cfg.BREAKOUT_DB_PATH);
 store.purgeExpiredSessions();
 const gateway = createGateway(cfg);
 const app = createApp({ cfg, store, gateway });
 app.alerts.start();
+app.market.start();
+const stopBackups = startBackups(store, cfg);
 
 if (cfg.BREAKOUT_STATIC_DIR) {
   const root = relative(process.cwd(), cfg.BREAKOUT_STATIC_DIR) || ".";
@@ -37,6 +41,8 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => {
     log.info("server.stop", { signal: sig });
     app.alerts.stop();
+    app.market.stop();
+    stopBackups();
     server.close(() => { store.close(); process.exit(0); });
     setTimeout(() => process.exit(0), 10_000).unref();
   });

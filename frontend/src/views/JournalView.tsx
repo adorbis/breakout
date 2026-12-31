@@ -5,6 +5,7 @@
 // shows the live integration state instead of anything inferred.
 // URL: /app/journal?date=YYYY-MM-DD&q=SBIN&kind=analysis — `q` (not `symbol`)
 // so filtering never changes the terminal's selected instrument.
+import { useNative } from "../native.ts";
 import { useMemo, type FC } from "react";
 import { api, type Conversation, type IntegrationsReport, type SavedAnalysis } from "../api.ts";
 import { navigate, useRoute } from "../router.ts";
@@ -21,6 +22,7 @@ const istTime = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { tim
 const dayLabel = (d: string) => new Date(`${d}T12:00:00+05:30`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
 
 export const JournalView: FC<{ nav: Nav; onOpenConversation: (id: string) => void }> = ({ nav, onOpenConversation }) => {
+  const native = useNative();
   const route = useRoute();
   const date = route.query.get("date") ?? "";
   const q = (route.query.get("q") ?? "").toUpperCase();
@@ -48,7 +50,7 @@ export const JournalView: FC<{ nav: Nav; onOpenConversation: (id: string) => voi
 
   return (
     <div className="view grid-auto">
-      <Panel title="Journal" className="span-2" sub="Your saved analyses and AI conversations, by day (IST). Records are yours; nothing here is a TradeOS decision.">
+      <Panel title="Journal" className="span-2" sub="Your saved analyses and AI conversations, by day (IST). Records are yours; nothing here is a trading decision.">
         <div className="filters">
           <label className="field">Day<input type="date" value={date} onChange={(e) => setQuery({ date: e.target.value })} aria-label="Journal day" /></label>
           <label className="field">Symbol<input value={q} placeholder="e.g. SBIN" maxLength={30} onChange={(e) => setQuery({ q: e.target.value.trim() })} aria-label="Filter journal by symbol" /></label>
@@ -85,13 +87,13 @@ export const JournalView: FC<{ nav: Nav; onOpenConversation: (id: string) => voi
           ))}
       </Panel>
 
-      <Panel title="TradeOS trade history & outcomes" className="span-2" sub="What was traded and what happened is owned by TradeOS.">
+      {native ? <Panel title="Trade history" className="span-2" sub="Trades you recorded and paper trades."><div className="btn-row"><button className="btn btn-sm" onClick={() => nav.go("book")}>Closed trades</button><button className="btn btn-sm" onClick={() => nav.go("performance")}>Results</button></div></Panel> : <Panel title="TradeOS trade history & outcomes" className="span-2" sub="What was traded and what happened is owned by TradeOS.">
         <div className="kv">
           <div><span className="k">Trade ledger</span>{ledger ? <StateChip state={ledger.state} /> : <span className="muted">…</span>}</div>
         </div>
         <p className="small">{ledger?.detail ?? "Checking…"}</p>
         <p className="muted small">Until TradeOS provides trade history through a verified read interface, the Journal holds only your Breakout records. Breakout does not reconstruct trades or P&L.</p>
-      </Panel>
+      </Panel>}
     </div>
   );
 };

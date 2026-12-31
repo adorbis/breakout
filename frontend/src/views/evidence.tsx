@@ -13,7 +13,7 @@ export const EV_LABEL: Record<EvidenceState, string> = {
   not_exposed: "Not exposed", not_implemented: "Not in TradeOS", not_applicable: "N/A",
 };
 /** TradeOS sometimes reports dateless clock times; label them rather than guess a date. */
-export const evWhen = (s: string | null) => (!s ? null : /^\d{4}-\d{2}-\d{2}T/.test(s) ? fmtWhen(s) : `${s} (TradeOS clock)`);
+export const evWhen = (s: string | null) => (!s ? null : /^\d{4}-\d{2}-\d{2}T/.test(s) ? fmtWhen(s) : /^\d{4}-\d{2}-\d{2}$/.test(s) ? `close of ${s}` : `${s} (TradeOS clock)`);
 
 export const EvidenceRow: FC<{ i: EvidenceItem }> = ({ i }) => (
   <li className={`ev ev-${i.state}`}>

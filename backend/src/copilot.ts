@@ -7,6 +7,7 @@ import type { Bridge } from "./bridge/index.ts";
 import type { TradeOS } from "./tradeos.ts";
 import type { MarketData } from "./marketdata.ts";
 import type { TradingContext } from "./policy.ts";
+import { publicCapabilities } from "./ownerdata.ts";
 import { readCapabilities, type Capability, type CapabilityState } from "./capabilities.ts";
 import { findInstrument } from "./instruments.ts";
 import { candleState, quoteState } from "./freshness.ts";
@@ -48,7 +49,11 @@ const capItem = (c: Capability): EvidenceItem => ({
 
 export async function buildEvidence(
   ctx: TradingContext | null,
-  deps: { bridge: Bridge; tradeos: TradeOS; marketdata: MarketData; userId: string },
+  deps: { bridge: Bridge; tradeos: TradeOS; marketdata: MarketData; userId: string;
+    /** Include the platform owner's account readings. Off unless the caller says otherwise. */
+    ownerView?: boolean;
+    /** Breakout's own readings for this user (market/skills.ts); listed first. */
+    extra?: EvidenceItem[] },
   opts: { now?: () => number; budgetMs?: number } = {},
 ): Promise<Evidence> {
   const now = opts.now ?? Date.now;
@@ -80,7 +85,7 @@ export async function buildEvidence(
     partial = true;
     items.push({ id: "cap", label: "TradeOS intelligence", state: "unavailable", text: "TradeOS did not answer within the time budget.", source: null, as_of: null });
   } else {
-    items.push(...caps.items.map(capItem));
+    items.push(...(deps.ownerView === true ? caps : publicCapabilities(caps)).items.map(capItem));
   }
 
   if (ctx) {
@@ -140,7 +145,7 @@ export async function buildEvidence(
     retrieved_at: new Date(now()).toISOString(),
     instrument: ctx ? { exchange: ctx.exchange, symbol: ctx.symbol, instrument_key: key } : null,
     partial,
-    items,
+    items: [...(deps.extra ?? []), ...items],
   };
 }
 

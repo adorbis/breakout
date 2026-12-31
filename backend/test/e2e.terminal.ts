@@ -84,7 +84,7 @@ const env = {
   BREAKOUT_STATIC_DIR: join(ROOT, "frontend/dist"), BREAKOUT_LOG_LEVEL: "warn", BREAKOUT_LOGIN_RATE_PER_MIN: "100",
   ADORBIS_API_KEY: "test-key-0123456789", ADORBIS_BASE_URL: gw.url, ADORBIS_TIMEOUT_MS: "8000",
   TRADEOS_BRIDGE_ENABLED: "true", TRADEOS_BASE_URL: tradeosUrl, TRADEOS_TIMEOUT_MS: "2000",
-  NTFY_BASE_URL: ntfyUrl, NTFY_TOKEN: "tk_e2e_0123456789", NTFY_POLL_SECONDS: "10",
+  NTFY_BASE_URL: ntfyUrl, NTFY_TOKEN: "tk_e2e_0123456789", NTFY_POLL_SECONDS: "10", NTFY_ALERT_OWNER: "boss",
   BREAKOUT_DEMO_DATA: "true", BREAKOUT_REGISTRATION: "open",
 };
 execFileSync(process.execPath, [join(ROOT, "backend/src/cli.ts"), "create-user", "boss", "--admin"], { env, input: "boss-password-1234\n" });
@@ -117,7 +117,7 @@ try {
   const browser = await chromium.launch({ executablePath: chrome });
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
-  current = page;
+  current = page; page.setDefaultTimeout(10_000);
   const errors: string[] = [];
   page.on("console", (m) => { if (m.type() === "error" && !/status of (401|403|503)\b/.test(m.text())) errors.push(m.text()); });
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
@@ -125,8 +125,8 @@ try {
   // --- public site --------------------------------------------------------------
   await step("public home renders hero, overview and honest status illustration", async () => {
     await page.goto(ORIGIN);
-    await page.getByRole("heading", { level: 1, name: /professional trading workspace/i }).waitFor();
-    assert.ok(await page.getByText("Illustration of status states — not live data.").isVisible());
+    await page.getByRole("heading", { level: 1, name: /check the trade before you place it/i }).waitFor();
+    assert.ok(await page.getByText("Example, using Breakout's own wording").isVisible());
     await shot(page, "01-public-home");
   });
   await step("public nav: features, how it works, pricing, about", async () => {
@@ -159,11 +159,11 @@ try {
   await step("sign out, then /app redirects to sign-in and back", async () => {
     await page.getByRole("button", { name: /Trader One/ }).click();
     await page.getByRole("menuitem", { name: "Sign out" }).click();
-    await page.getByRole("heading", { name: /professional trading workspace/i }).waitFor();
+    await page.getByRole("heading", { name: /check the trade before you place it/i }).waitFor();
     await page.goto(`${ORIGIN}/app/market`);
     await page.getByRole("heading", { name: "Sign in" }).waitFor();
-    assert.ok(await page.getByText(/no email reset in this release/).isVisible(), "honest forgot-password path");
-    assert.ok(await page.getByRole("link", { name: "contact the administrator" }).isVisible());
+    assert.ok(await page.getByText(/They can send you a link to set a new one/).isVisible(), "honest forgot-password path");
+    assert.ok(await page.getByRole("link", { name: "Contact us" }).isVisible());
     await page.getByLabel("Username").fill("trader1");
     await page.getByLabel("Password").fill("trader1-password-xyz");
     await page.getByRole("button", { name: "Sign in" }).click();
@@ -171,11 +171,11 @@ try {
   });
 
   // --- terminal ------------------------------------------------------------------
-  await step("dashboard: scanner snapshot, sentiment, WF-08 ERROR, integration chips with bridge mode", async () => {
+  await step("dashboard: scanner snapshot, sentiment, no owner position panel, integration chips with bridge mode", async () => {
     await nav(page, "Dashboard").click();
     await page.locator(".panel", { hasText: "Scanner snapshot" }).getByText("IOC").waitFor();
     assert.ok(await page.locator(".panel", { hasText: "Market sentiment" }).getByText("CONFLICTED").isVisible());
-    assert.ok(await page.locator(".panel", { hasText: "Position monitoring" }).getByText("ERROR", { exact: true }).isVisible());
+    assert.equal(await page.getByRole("heading", { name: "Position monitoring" }).count(), 0, "the owner's account is not shown to a trader");
     // Intelligence coverage: seven areas, EV never shown as a value.
     const cov = page.locator(".panel", { hasText: "TradeOS intelligence coverage" });
     await cov.locator(".cap").nth(6).waitFor();
@@ -199,7 +199,8 @@ try {
     await nav(page, "Market overview").click();
     await page.getByRole("cell", { name: "gift", exact: true }).waitFor();
     assert.ok(await page.getByText("NOT_BUILT").first().isVisible());
-    assert.ok(await page.getByRole("cell", { name: "position_intelligence" }).isVisible());
+    assert.ok(await page.getByRole("cell", { name: "news_cache" }).isVisible());
+    assert.equal(await page.getByRole("cell", { name: "position_intelligence" }).count(), 0, "the owner's account feed is not listed for a trader");
     assert.ok(await page.getByText("Beyond contract").first().isVisible());
     const breadth = page.locator(".panel", { hasText: "Market breadth & index" });
     assert.ok(await breadth.getByText("-0.61%").isVisible(), "index change as TradeOS reported it");
@@ -319,43 +320,14 @@ try {
     await saved2.getByRole("button", { name: /Delete saved analysis/ }).click();
     await saved2.getByText(/No saved analyses for SBIN yet/).waitFor();
   });
-  await step("positions: WF-08 service ERROR with unreadable broker books", async () => {
+  await step("trader privacy: positions and alerts show nothing of the owner's account", async () => {
     await nav(page, "Positions").click();
-    await page.getByText("Broker books WF-08 could not read").waitFor();
-    assert.ok(await page.getByText(/UDAPI100050/).first().isVisible());
-    // Portfolio state comes from the live integration report, not hard-coded copy.
-    const pf = page.locator(".ws-group", { hasText: "Portfolio and P&L" });
-    await pf.getByText("Not implemented in TradeOS.").waitFor();
-    assert.ok(await pf.locator(".chip", { hasText: "Not implemented" }).isVisible());
-    assert.ok(await pf.getByRole("link", { name: "View connections" }).isVisible());
-    await shot(page, "09-positions");
-  });
-  await step("alerts: mirrored alerts, search, priority slider, acknowledge, badge updates", async () => {
+    await page.getByText("No broker account connected").waitFor();
+    assert.equal(await page.getByText(/WF-08|UDAPI100050/).count(), 0);
     await nav(page, "Alerts").click();
-    await page.getByText("WATCH IOC CE").waitFor();
-    assert.ok(await page.getByText("Subscribed").isVisible());
-    await page.getByLabel("Search alerts").fill("brief");
-    await page.waitForFunction(() => document.querySelectorAll("table.data tbody tr").length === 1);
-    await page.getByLabel("Search alerts").fill("");
-    await page.waitForFunction(() => document.querySelectorAll("table.data tbody tr").length === 2);
-    // Date range (IST days): a future "from" empties the list; clearing restores it.
-    await page.getByLabel("Alerts from date").fill("2099-01-01");
-    await page.waitForFunction(() => document.querySelectorAll("table.data tbody tr").length === 0);
-    await page.getByRole("button", { name: "Clear dates" }).click();
-    await page.waitForFunction(() => document.querySelectorAll("table.data tbody tr").length === 2);
-    await page.locator("tr", { hasText: "WATCH IOC CE" }).getByRole("button", { name: "Acknowledge", exact: true }).click();
-    await page.getByText("1 acknowledged").waitFor();
-    await page.waitForFunction(() => document.querySelector('a[href^="/app/alerts"] .badge')?.textContent === "1");
-    await shot(page, "10-alerts");
-  });
-  await step("watchlist mention → notification; mark read", async () => {
-    ntfyExtra = true;
-    await page.getByRole("button", { name: "Check now" }).click();
-    await page.getByText(/Polled: 1 new/).waitFor();
-    await nav(page, "Notifications").click();
-    await page.getByText("TradeOS alert mentions SBIN").waitFor();
-    await page.getByRole("button", { name: "Mark read" }).click();
-    await page.locator(".notif-list li.read").waitFor();
+    await page.getByText("No alert source is connected to your account.").first().waitFor();
+    assert.equal(await page.getByText(/WATCH IOC CE|Morning brief|breakout-alerts/).count(), 0);
+    await shot(page, "09b-trader-alerts");
   });
   await step("AI Chat: streams an answer labelled as AI, with instrument context", async () => {
     await page.goto(`${ORIGIN}/app/analysis?exchange=NSE&symbol=SBIN`);
@@ -500,7 +472,7 @@ try {
     await broker.getByText("Traders do not connect personal broker accounts in Release 1").waitFor();
     assert.ok(await broker.getByText("never entered in, shown in or sent to the browser").isVisible());
     assert.equal(await page.locator(".view input, .view textarea").count(), 0, "no input of any kind on Connections");
-    const tradeosPanel = page.locator(".panel", { hasText: "TradeOS — decision authority" });
+    const tradeosPanel = page.locator(".panel", { hasText: "TradeOS (optional)" });
     const wf08 = tradeosPanel.locator(".conn-row", { hasText: "WF-08 position monitoring" });
     await wf08.locator(".chip").first().waitFor();
     assert.ok(await page.locator(".conn-row", { hasText: "Collector research" }).getByText("Excluded from Release 1").isVisible());
@@ -608,9 +580,9 @@ try {
     assert.ok(injected.every((e) => /status of 500/.test(e)), injected.join(" | "));
   });
   await step("subscription: early access, no billing", async () => {
-    await nav(page, "Subscription").click();
+    await nav(page, "Your access").click();
     await page.getByRole("heading", { name: "Early Access" }).waitFor();
-    assert.ok(await page.getByText(/no payment method is stored/).isVisible());
+    assert.ok(await page.getByText(/No payment method is stored/).isVisible());
   });
   await step("integration drawer opens from the top bar and closes with Esc", async () => {
     await page.locator(".ttop .chip-btn").click();
@@ -634,7 +606,7 @@ try {
     try {
       // Public landing → register.
       await j.goto(ORIGIN);
-      await j.getByRole("heading", { level: 1, name: /professional trading workspace/i }).waitFor();
+      await j.getByRole("heading", { level: 1, name: /check the trade before you place it/i }).waitFor();
       await j.goto(`${ORIGIN}/register`);
       await j.getByLabel("Username").fill("journey1");
       await j.getByLabel("Display name").fill("Journey Trader");
@@ -690,9 +662,8 @@ try {
       await nav(j, "Positions").click();
       await j.locator(".ws-group", { hasText: "Portfolio and P&L" }).waitFor();
       await nav(j, "Alerts").click();
-      await j.getByText("Morning brief").waitFor();
-      await j.locator("tr", { hasText: "Morning brief" }).getByRole("button", { name: "Acknowledge", exact: true }).click();
-      await j.getByText(/1 acknowledged/).waitFor();
+      await j.getByText("No alert source is connected to your account.").first().waitFor();
+      assert.equal(await j.getByText("Morning brief").count(), 0);
       // Onboarding now complete from real records.
       await nav(j, "Dashboard").click();
       await card.getByText("4 of 4 done").waitFor();
@@ -700,7 +671,7 @@ try {
       // Sign out; the terminal is protected again.
       await j.getByRole("button", { name: /Journey Trader/ }).click();
       await j.getByRole("menuitem", { name: "Sign out" }).click();
-      await j.getByRole("heading", { name: /professional trading workspace/i }).waitFor();
+      await j.getByRole("heading", { name: /check the trade before you place it/i }).waitFor();
       await j.goto(`${ORIGIN}/app/journal`);
       await j.getByRole("heading", { name: "Sign in" }).waitFor();
       await shot(j, "20-journey-signed-out");
@@ -721,10 +692,54 @@ try {
     await heading(admin, "Dashboard").waitFor();
     await nav(admin, "Admin").click();
     await admin.getByText("GET /system/intelligence-health").waitFor();
-    assert.ok(await admin.getByRole("cell", { name: "trader1" }).isVisible());
+    assert.ok(await admin.getByRole("cell", { name: "trader1" }).first().isVisible());
     assert.ok(await admin.getByText("asha@example.com", { exact: false }).isVisible());
     assert.ok(await admin.getByText("not provisioned").isVisible(), "service token reported honestly");
     await shot(admin, "12-admin-dark");
+  });
+  await step("owner — positions: WF-08 service ERROR with unreadable broker books", async () => {
+    await nav(admin, "Positions").click();
+    await admin.getByText("Broker books WF-08 could not read").waitFor();
+    assert.ok(await admin.getByText(/UDAPI100050/).first().isVisible());
+    // Portfolio state comes from the live integration report, not hard-coded copy.
+    const pf = admin.locator(".ws-group", { hasText: "Portfolio and P&L" });
+    await pf.getByText("Not implemented in TradeOS.").waitFor();
+    assert.ok(await pf.locator(".chip", { hasText: "Not implemented" }).isVisible());
+    assert.ok(await pf.getByRole("link", { name: "View connections" }).isVisible());
+    await shot(admin, "09-positions");
+  });
+  await step("owner — alerts: mirrored alerts, search, priority slider, acknowledge, badge updates", async () => {
+    await nav(admin, "Alerts").click();
+    await admin.getByText("WATCH IOC CE").waitFor();
+    assert.ok(await admin.getByText("Subscribed").isVisible());
+    await admin.getByLabel("Search alerts").fill("brief");
+    await admin.waitForFunction(() => document.querySelectorAll("table.data tbody tr").length === 1);
+    await admin.getByLabel("Search alerts").fill("");
+    await admin.waitForFunction(() => document.querySelectorAll("table.data tbody tr").length === 2);
+    // Date range (IST days): a future "from" empties the list; clearing restores it.
+    await admin.getByLabel("Alerts from date").fill("2099-01-01");
+    await admin.waitForFunction(() => document.querySelectorAll("table.data tbody tr").length === 0);
+    await admin.getByRole("button", { name: "Clear dates" }).click();
+    await admin.waitForFunction(() => document.querySelectorAll("table.data tbody tr").length === 2);
+    await admin.locator("tr", { hasText: "WATCH IOC CE" }).getByRole("button", { name: "Acknowledge", exact: true }).click();
+    await admin.getByText("1 acknowledged").waitFor();
+    await admin.waitForFunction(() => document.querySelector('a[href^="/app/alerts"] .badge')?.textContent === "1");
+    await shot(admin, "10-alerts");
+  });
+  await step("owner — watchlist mention → notification; mark read", async () => {
+    ntfyExtra = true;
+    // The owner watches SBIN too (created through the API; the list UI is covered above).
+    await admin.evaluate(async () => {
+      const h = { "content-type": "application/json" };
+      const w = await (await fetch("/api/watchlists", { method: "POST", headers: h, body: JSON.stringify({ name: "Owner" }) })).json();
+      await fetch(`/api/watchlists/${w.watchlist?.id ?? w.id}/items`, { method: "POST", headers: h, body: JSON.stringify({ exchange: "NSE", symbol: "SBIN" }) });
+    });
+    await admin.getByRole("button", { name: "Check now" }).click();
+    await admin.getByText(/Polled: 1 new/).waitFor();
+    await nav(admin, "Notifications").click();
+    await admin.getByText("TradeOS alert mentions SBIN").waitFor();
+    await admin.getByRole("button", { name: "Mark read" }).click();
+    await admin.locator(".notif-list li.read").waitFor();
   });
 
   // --- mobile ---------------------------------------------------------------------------

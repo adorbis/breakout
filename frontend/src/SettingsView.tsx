@@ -1,6 +1,7 @@
 // Settings: workspace preferences, notification delivery, integration health
 // and account controls. Every control saves a Breakout-owned per-user
 // preference through PUT /api/preferences and takes effect immediately.
+import { useNative } from "./native.ts";
 import { useCallback, useEffect, useState, type FC, type ReactNode } from "react";
 import { api, ApiError, type AppConfig, type IntegrationsReport, type Preferences } from "./api.ts";
 import { Panel, Segmented, Slider, StateChip, ago, useToast } from "./ui.tsx";
@@ -44,7 +45,7 @@ const IntegrationHealth: FC = () => {
           </table>
         </div>
       )}
-      <p className="muted small">“Unavailable” means unreachable, “Stale” means older than the source's own freshness limit, “Pending” is unfinished contract work and “Not implemented” is a capability TradeOS does not have. No trading decision is ever shown here.</p>
+      <p className="muted small">“Unavailable” means unreachable, “Stale” means older than the source's own freshness limit, “Pending” is unfinished contract work and “Not implemented” is a capability its source does not have. No trading decision is ever shown here.</p>
     </Panel>
   );
 };
@@ -56,7 +57,7 @@ export const SettingsView: FC<{
   onPreferences: (p: Preferences) => void;
   onLogout: () => void;
 }> = ({ username, config, preferences, onPreferences, onLogout }) => {
-  const toast = useToast();
+  const toast = useToast(), native = useNative();
   const [perm, setPerm] = useState(browserNotificationState);
   if (!preferences) return <div className="loading">Loading…</div>;
   const p = preferences;
@@ -87,8 +88,8 @@ export const SettingsView: FC<{
         </Row>
         <Row label="View after sign-in" htmlFor="set-view">
           <select id="set-view" value={p.default_view} onChange={(e) => set({ default_view: e.target.value as Preferences["default_view"] })}>
-            <option value="dashboard">Dashboard</option><option value="market">Market overview</option><option value="scanner">Scanner</option>
-            <option value="analysis">Instrument analysis</option><option value="research">Research</option><option value="positions">Positions</option>
+            <option value="dashboard">Dashboard</option><option value="market">Market overview</option>{native ? <>{config?.plansAllowed !== false && <option value="opportunities">Opportunities</option>}<option value="warroom">War room</option><option value="book">Positions &amp; risk</option><option value="performance">Results</option><option value="sources">Data status</option></> : <option value="scanner">Scanner</option>}
+            <option value="analysis">Instrument analysis</option><option value="research">Research</option>{!native && <option value="positions">Positions</option>}
             <option value="chart">Charts</option><option value="watchlists">Watchlists</option><option value="journal">Journal</option>
             <option value="alerts">Alerts</option><option value="copilot">AI Chat</option><option value="connections">Connections</option>
           </select>
@@ -104,7 +105,7 @@ export const SettingsView: FC<{
             <option value="30minute">30 minutes</option><option value="60minute">1 hour</option><option value="day">Daily</option>
           </select>
         </Row>
-        <Row label="Auto-refresh" hint="How often live panels re-read TradeOS while visible.">
+        <Row label="Auto-refresh" hint="How often panels refresh while visible.">
           <select aria-label="Auto-refresh" value={p.auto_refresh_seconds} onChange={(e) => set({ auto_refresh_seconds: Number(e.target.value) })}>
             <option value={0}>Off</option><option value={15}>15 seconds</option><option value={30}>30 seconds</option>
             <option value={60}>60 seconds</option><option value={300}>5 minutes</option>
@@ -119,7 +120,7 @@ export const SettingsView: FC<{
       </Panel>
 
       <Panel title="Notifications">
-        <Row label="Watchlist alerts" hint="Create an in-app notification when a TradeOS alert mentions a symbol on one of your watchlists.">
+        <Row label="Watchlist alerts" hint="Create an in-app notification when an alert mentions a symbol on one of your watchlists.">
           <Switch label="Watchlist alert notifications" checked={p.notify_watchlist_alerts} onChange={(v) => set({ notify_watchlist_alerts: v })} />
         </Row>
         <Row label="Minimum alert priority" hint="Lower-priority alerts are hidden in the alerts centre and do not notify you.">
@@ -141,11 +142,11 @@ export const SettingsView: FC<{
       </Panel>
 
       <Panel title="Account">
-        <p>Signed in as <b>{username}</b>. Your session is an HttpOnly cookie for this site. Watchlists, preferences and conversations live in Breakout's own database, never in TradeOS.</p>
+        <p>Signed in as <b>{username}</b>. Your session is an HttpOnly cookie for this site. Watchlists, preferences and conversations live in Breakout's own database.</p>
         <ul className="limitations">
           <li>Release 1 is read-only: Breakout cannot place, modify or cancel orders.</li>
-          <li>The TradeOS service credential never reaches the browser.</li>
-          <li>Expected-value and other trading judgements are never generated here; TradeOS owns all verdicts.</li>
+          <li>Server and broker credentials never reach the browser.</li>
+          <li>{native && config?.plansAllowed === false ? "Breakout does not suggest trades in this test." : native ? "Verdicts come from Breakout's fixed rules. AI explains them and cannot change them." : "No verdict is shown unless its source is connected."}</li>
         </ul>
         <button className="btn" onClick={onLogout}>Sign out</button>
       </Panel>

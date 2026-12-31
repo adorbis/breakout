@@ -3,6 +3,8 @@
 // aids, what the scanner found, what TradeOS reports, what is missing, and
 // relevant alerts. It never manufactures a decision: TradeOS has no
 // assessment contract yet, so the decision slot says exactly that.
+import { useAi, useNative } from "../native.ts";
+import { NativeDecision } from "./NativePanels.tsx";
 import { useMemo, useState, type FC, type ReactNode } from "react";
 import {
   api, type AlertItem, type CandleInterval, type ContractCheck, type Evidence, type EvidenceItem, type InstrumentAnalysis,
@@ -27,6 +29,7 @@ export const InstrumentWorkspace: FC<{
   instrument: { exchange: string; symbol: string } | null; onPick: () => void; nav: Nav;
   prefs: Preferences; savePrefs: (p: Partial<Preferences>) => void;
 }> = ({ instrument, onPick, nav, prefs, savePrefs }) => {
+  const native = useNative(), ai = useAi();
   const [interval, setIv] = useState<CandleInterval>(prefs.chart_interval);
   const [savedKey, setSavedKey] = useState(0);
   const ex = instrument?.exchange, sym = instrument?.symbol;
@@ -45,8 +48,10 @@ export const InstrumentWorkspace: FC<{
   const pick = (ids: string[]) => ev.filter((i) => ids.includes(i.id));
   const tradeos = pick(["cap.contextual", "cap.regime", "cap.sentiment", "cap.next_candle", "cap.wf08"]);
   const notPublished = pick(["cap.ev", "cap.psychological"]);
-  const missing = ev.filter((i) => ["unavailable", "not_exposed", "not_implemented", "not_applicable"].includes(i.state));
-  const stale = ev.filter((i) => i.state === "stale" || i.state === "degraded");
+  const known = ["quote", "structure", "scanner", "cap.contextual", "cap.regime", "cap.sentiment", "cap.next_candle", "cap.wf08", "cap.ev", "cap.psychological"];
+  const own = ev.filter((i) => !known.includes(i.id)), shown = native ? [...pick(["quote", "structure"]), ...own] : ev;
+  const missing = shown.filter((i) => ["unavailable", "not_exposed", "not_implemented", "not_applicable"].includes(i.state));
+  const stale = shown.filter((i) => i.state === "stale" || i.state === "degraded");
   const rows = useMemo(() => (scan.data && scan.data.kind !== "none" ? scan.data.rows.filter((r) => r.symbol === sym) : []), [scan.data, sym]);
 
   if (!instrument) return <div className="view"><Empty title="Choose an instrument">Search (press /) to open an instrument workspace.<div><button className="btn btn-primary" onClick={onPick}>Search instruments</button></div></Empty></div>;
@@ -64,12 +69,13 @@ export const InstrumentWorkspace: FC<{
             {quote.data?.state === "ok" ? <><b className="ws-ltp">{fmtNum(quote.data.data.ltp)}</b>
               <Change from={quote.data.data.prev_close} to={quote.data.data.ltp} />
               <DataStateBadge s={quote.data.data_state} /><span className="muted small">OpenAlgo · read {ago(quote.data.data.as_of)}</span></>
+              : native && s?.last_close ? <><b className="ws-ltp">{fmtNum(s.last_close)}</b><span className="muted small">Last closing price. Not live.</span></>
               : <><DataStateBadge s={quote.data?.data_state ?? null} /><span className="muted small">{quote.data ? quote.data.reason : "Loading quote…"}</span></>}
           </div>
         </div>
         <dl className="ws-facts">
-          <div><dt>TradeOS universe</dt><dd>{d?.in_tradeos_universe === null ? "unknown" : d?.in_tradeos_universe ? "Yes" : "No"}</dd></div>
-          <div><dt>Lot (TradeOS)</dt><dd>{d?.lot_size ? fmtInt(d.lot_size) : "—"}</dd></div>
+          {!native && <><div><dt>TradeOS universe</dt><dd>{d?.in_tradeos_universe === null ? "unknown" : d?.in_tradeos_universe ? "Yes" : "No"}</dd></div>
+          <div><dt>Lot (TradeOS)</dt><dd>{d?.lot_size ? fmtInt(d.lot_size) : "—"}</dd></div></>}
           <div><dt>Near-month future</dt><dd>{contract.data?.state === "ok" ? <><code>{contract.data.contract?.symbol}</code> · lot {fmtInt(contract.data.contract?.lot_size ?? null)}{contract.data.lot_size_check === "mismatch" && <span className="err-text"> · lot differs</span>}{contract.data.lot_size_check === "match" && <span className="muted"> · matches</span>}</> : <span className="muted" title={contract.data?.reason ?? ""}>{contract.data ? "not available" : "…"}</span>}</dd></div>
           <div><dt>Instrument key</dt><dd><code>{key ?? "unknown"}</code></dd></div>
           <div><dt>Your watchlists</dt><dd>{detail.data ? (detail.data.watchlists.map((w) => w.name).join(", ") || "none") : "…"}</dd></div>
@@ -80,7 +86,7 @@ export const InstrumentWorkspace: FC<{
           <button className="btn btn-sm" onClick={() => nav.chart(instrument)}>Full chart</button>
           <button className="btn btn-sm" onClick={() => nav.research(instrument)}>Research</button>
           <SaveAnalysisButton exchange={instrument.exchange} symbol={instrument.symbol} interval={interval} onSaved={() => setSavedKey((n) => n + 1)} />
-          <button className="btn btn-sm btn-primary" onClick={() => nav.ask(instrument)}>Ask AI</button>
+          {ai && <button className="btn btn-sm btn-primary" onClick={() => nav.ask(instrument)}>Ask AI</button>}
         </div>
       </header>
 
@@ -120,23 +126,24 @@ export const InstrumentWorkspace: FC<{
             </>}
           </Panel>
 
-          <Panel title="Next-candle (TradeOS)" actions={<button className="btn btn-sm" onClick={nc.refresh} disabled={!key || nc.busy}>Refresh</button>}>
+          {!native && <Panel title="Next-candle (TradeOS)" actions={<button className="btn btn-sm" onClick={nc.refresh} disabled={!key || nc.busy}>Refresh</button>}>
             {!key ? <Empty title="No TradeOS instrument key">TradeOS cannot be asked about an instrument without a verified key.</Empty>
               : <BridgeState feed={nc.data} error={nc.error} onRetry={nc.refresh} what="Next-candle">{(n, f) => <NextCandleCard n={n} fetched={f.fetched_at} />}</BridgeState>}
-          </Panel>
+          </Panel>}
         </div>
 
         <aside className="ws-side">
-          <Panel title="Decision" className="ws-decision">
+          {native ? <NativeDecision symbol={instrument.symbol} nav={nav} /> : <Panel title="Decision" className="ws-decision">
             <p><b>No authoritative decision available.</b> TradeOS does not yet publish an assessment (ENTER / WAIT / EXIT / NO TRADE) for Breakout. Breakout and the AI do not create one.</p>
             <p className="muted small">When TradeOS's assessment contract is live, its decision, gates and validity window appear here, exactly as TradeOS returns them.</p>
-          </Panel>
+          </Panel>}
 
-          <Panel title="Evidence" sub={evidence.data ? `${ev.filter((i) => i.state === "available").length} of ${ev.length} readings available · retrieved ${ago(evidence.data.retrieved_at)}${evidence.data.partial ? " · partial" : ""}` : undefined}
+          <Panel title="Evidence" sub={evidence.data ? `${shown.filter((i) => i.state === "available").length} of ${shown.length} readings available · retrieved ${ago(evidence.data.retrieved_at)}${evidence.data.partial ? " · partial" : ""}` : undefined}
             actions={<button className="btn btn-sm" onClick={evidence.refresh} disabled={evidence.busy}>Refresh</button>}>
             {!evidence.data ? <Pending r={evidence} what="Evidence" /> : <>
               <Group title="Market data" items={pick(["quote", "structure"])} />
-              <Group title="Scanner" items={pick(["scanner"])}>
+              {native && <Group title="Breakout analysis" items={own} />}
+              {!native && <><Group title="Scanner" items={pick(["scanner"])}>
                 {rows.length > 0 && <table className="data compact"><thead><tr><th>Dir</th><th>Verdict</th><th className="num">Opp.</th><th className="num">Exec.</th><th>Qualities</th><th>Age</th></tr></thead>
                   <tbody>{rows.map((r) => <tr key={r.direction.value}><td><LabelBadge l={r.direction} /></td><td><LabelBadge l={r.verdict} /></td>
                     <td className="num">{fmtInt(r.opportunity_score)}</td><td className="num">{fmtInt(r.execution_score)}</td>
@@ -144,7 +151,7 @@ export const InstrumentWorkspace: FC<{
                     <td className="muted small">{r.age_label ?? "—"}</td></tr>)}</tbody></table>}
               </Group>
               <Group title="TradeOS intelligence" items={tradeos} />
-              <Group title="Not published by TradeOS" items={notPublished} />
+              <Group title="Not published by TradeOS" items={notPublished} /></>}
               <section className="ws-group ws-gaps">
                 <h3>Gaps</h3>
                 {missing.length + stale.length === 0 ? <p className="muted small">Every reading is available and current.</p> : <ul>
@@ -160,7 +167,7 @@ export const InstrumentWorkspace: FC<{
 
           <Panel title={`Alerts mentioning ${instrument.symbol}`} actions={<button className="btn btn-sm" onClick={() => nav.go("alerts")}>Alerts centre</button>}>
             {!alerts.data ? <Pending r={alerts} what="Alerts" /> : alerts.data.alerts.length === 0
-              ? <p className="muted small">No mirrored TradeOS alert mentions {instrument.symbol}.</p>
+              ? <p className="muted small">No alert mentions {instrument.symbol}.</p>
               : <ul className="alert-mini">{alerts.data.alerts.slice(0, 6).map((x) => <li key={x.id} className={x.acknowledged_at ? "muted" : ""}><b>{x.title ?? x.message.slice(0, 60)}</b> <span className="muted small">{ago(x.event_time)}</span></li>)}</ul>}
           </Panel>
         </aside>

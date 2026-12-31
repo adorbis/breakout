@@ -3,6 +3,7 @@
 // drawer). Release 1 has one platform market-data broker account behind
 // Breakout's dedicated OpenAlgo; traders do not link personal brokers here and
 // no credential is ever entered, shown or sent to the browser.
+import { useNative, usePlans } from "../native.ts";
 import type { FC } from "react";
 import { api, type IntegrationEntry, type IntegrationsReport, type ViewId } from "../api.ts";
 import { Panel, Provenance, StateChip, Tone, Loaded, fmtWhen, useLoad } from "../ui.tsx";
@@ -10,10 +11,10 @@ import { Panel, Provenance, StateChip, Tone, Loaded, fmtWhen, useLoad } from "..
 type Group = { title: string; sub: string; ids: string[] };
 const GROUPS: Group[] = [
   { title: "Market data & broker", sub: "Quotes, candles and the instrument master, read through Breakout's own OpenAlgo and its read-only adapter.", ids: ["openalgo"] },
-  { title: "TradeOS — decision authority", sub: "TradeOS owns every trading decision. Breakout reads its published feeds and never re-derives them.",
+  { title: "TradeOS (optional)", sub: "An extra source of trading intelligence. Breakout works without it.",
     ids: ["tradeos", "tradeos_health", "scanner", "intelligence", "sentiment", "next_candle", "wf08", "w9", "ev", "portfolio", "ledger"] },
   { title: "Alerts", sub: "TradeOS alerts mirrored read-only from the alert topic.", ids: ["alerts"] },
-  { title: "AI", sub: "The AI Chat assistant. It explains and researches; it cannot override TradeOS.", ids: ["adorbis"] },
+  { title: "AI", sub: "The AI Chat assistant. It explains and researches; it cannot set or change a verdict.", ids: ["adorbis"] },
 ];
 
 /** Where each integration shows up in the terminal. */
@@ -52,7 +53,7 @@ const Row: FC<{ e: IntegrationEntry; onOpen: (v: ViewId) => void }> = ({ e, onOp
 );
 
 export const ConnectionsView: FC<{ onOpen: (v: ViewId) => void; isAdmin: boolean }> = ({ onOpen, isAdmin }) => {
-  const r = useLoad<IntegrationsReport>(api.integrations, 60);
+  const r = useLoad<IntegrationsReport>(api.integrations, 60), native = useNative(), plans = usePlans(), bk = useLoad(() => (native ? api.mkBook() : Promise.resolve(null)), 60, [native]);
   return (
     <div className="view grid-auto">
       <Loaded r={r} what="Connections">{(rep) => {
@@ -69,7 +70,17 @@ export const ConnectionsView: FC<{ onOpen: (v: ViewId) => void; isAdmin: boolean
           </Panel>
 
           <Panel title="Broker account" className="span-2" sub="Read-only. Release 1 does not place, modify or cancel orders.">
-            <div className="kv">
+            {native ? <><div className="kv">
+              <div><span className="k">Your broker</span>{bk.data ? <Tone tone={bk.data.broker.state === "ok" ? "ok" : bk.data.broker.state === "not_connected" ? "off" : "warn"}>{bk.data.broker.state === "ok" ? "Connected, read-only" : bk.data.broker.state === "not_connected" ? "Not connected" : "Not current"}</Tone> : "…"}</div>
+              <div><span className="k">Account</span>{bk.data?.broker.label ?? "None"}</div>
+              <div><span className="k">Last successful read</span>{bk.data?.broker.last_ok_at ? fmtWhen(bk.data.broker.last_ok_at) : "Never"}</div>
+              <div><span className="k">Live prices</span>{oa ? <StateChip state={oa.state} /> : <Tone tone="off">Unknown</Tone>}</div>
+            </div>
+            <ul className="small plain-list">
+              <li>Each account has its own read-only broker connection, set up on the server by the operator. It can read positions, holdings and order status. It cannot place, change or cancel an order.</li>
+              <li>Without a broker, Breakout still gives end-of-day analysis from NSE files. {plans ? "Intraday and BTST ideas and live stop alerts need live prices." : "Live stop alerts need live prices, which this test does not have."}</li>
+              <li>Broker keys stay on the server and are never shown here.</li>
+            </ul></> : <><div className="kv">
               <div><span className="k">Market-data path</span>{oa ? <StateChip state={oa.state} /> : <Tone tone="off">Unknown</Tone>}</div>
               <div><span className="k">Broker</span>{broker ?? <span className="muted">not reported{oa?.state === "connected" ? "" : " (the adapter has not verified a session)"}</span>}</div>
               <div><span className="k">Account</span>One platform data account on Breakout's dedicated OpenAlgo</div>
@@ -78,10 +89,11 @@ export const ConnectionsView: FC<{ onOpen: (v: ViewId) => void; isAdmin: boolean
               <li>Traders do not connect personal broker accounts in Release 1. Linking your own broker is not available here.</li>
               <li>Broker and OpenAlgo credentials stay on the server (in the adapter). They are never entered in, shown in or sent to the browser.</li>
               <li>The broker session is renewed daily by the Breakout operator. Until it is, charts show DEMO data (where enabled) and quotes are unavailable — never estimated.</li>
-            </ul>
+            </ul></>}
           </Panel>
 
           {GROUPS.map((g) => {
+            if (native && g.ids.includes("tradeos")) return <Panel key={g.title} title={g.title} sub={g.sub}><p><Tone tone="off">Not connected</Tone></p><p className="small">Breakout calculates its own market reading. Nothing here is waiting for TradeOS.</p></Panel>;
             const rows = g.ids.map((id) => byId.get(id)).filter((e): e is IntegrationEntry => Boolean(e));
             if (rows.length === 0) return null;
             return <Panel key={g.title} title={g.title} sub={g.sub} className={g.ids.length > 3 ? "span-2" : undefined}>
@@ -90,11 +102,11 @@ export const ConnectionsView: FC<{ onOpen: (v: ViewId) => void; isAdmin: boolean
           })}
           {other.length > 0 && <Panel title="Other"><ul className="conn-list">{other.map((e) => <Row key={e.id} e={e} onOpen={onOpen} />)}</ul></Panel>}
 
-          <Panel title="Research sources outside Release 1" sub="Listed so their absence is explicit.">
+          {!native && <Panel title="Research sources outside Release 1" sub="Listed so their absence is explicit.">
             <ul className="conn-list">{OUT_OF_SCOPE.map((s) => (
               <li key={s.label} className="conn-row"><div className="conn-head"><b>{s.label}</b><Tone tone="off">{s.state}</Tone></div><p className="small">{s.detail}</p></li>
             ))}</ul>
-          </Panel>
+          </Panel>}
         </>;
       }}</Loaded>
     </div>

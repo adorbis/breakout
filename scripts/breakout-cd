@@ -91,7 +91,7 @@ on_exit() {
 
 compose() {  # $1 = compose file, rest = args
   local f=$1; shift
-  docker compose --project-directory "$ROOT" -p "$PROJECT" -f "$f" --env-file "${CD_ENV_FILE:-$ROOT/.env}" "$@"
+  docker compose --project-directory "${CD_PROJECT_DIR:-$ROOT}" -p "$PROJECT" -f "$f" --env-file "${CD_ENV_FILE:-$ROOT/.env}" "$@"
 }
 project_containers() { docker ps -aq --filter "label=com.docker.compose.project=$PROJECT"; }
 service_container() {  # $1: -a for stopped too
@@ -162,8 +162,12 @@ export_worktree() {  # TEST ONLY: tracked + untracked, non-ignored files
 # ---------------------------------------------------------------- stages
 compose_policy() {  # $1 release dir. The pushed compose.yaml must not be able to escape the sandbox.
   local rel=$1
+  # Rendered in its own directory with an empty .env: Compose v2 fails when a
+  # service's env_file is missing even with --no-env-resolution (v5 does not),
+  # and a policy check must not depend on this host's real .env.
+  mkdir -p "$CD/policy"; : >"$CD/policy/.env"
   printf 'BREAKOUT_HOST_PORT=1\nBREAKOUT_PUBLIC_ORIGIN=http://127.0.0.1\nBREAKOUT_COOKIE_SECURE=false\n' >"$CD/policy.env"
-  CD_ENV_FILE="$CD/policy.env" BREAKOUT_IMAGE="$IMAGE_REPO:policy" compose "$rel/compose.yaml" config --no-env-resolution --format json 2>>"$CD/deploy.log" \
+  CD_PROJECT_DIR="$CD/policy" CD_ENV_FILE="$CD/policy.env" BREAKOUT_IMAGE="$IMAGE_REPO:policy" compose "$rel/compose.yaml" config --no-env-resolution --format json 2>>"$CD/deploy.log" \
   | python3 -c '
 import json, sys
 c = json.load(sys.stdin); bad = []

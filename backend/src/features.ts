@@ -10,6 +10,7 @@ import type { AppEnv, createAuth } from "./auth.ts";
 import type { Bridge } from "./bridge/index.ts";
 import { INSTRUMENT_KEY } from "./bridge/nextCandle.ts";
 import type { AlertsPoller } from "./alerts.ts";
+import { Book } from "./market/book.ts";
 import type { MarketData, MdInterval } from "./marketdata.ts";
 import { MD_INTERVALS } from "./marketdata.ts";
 import type { Integrations } from "./integrations.ts";
@@ -22,6 +23,7 @@ import { candleState, demoState, quoteState, unavailableState, type DataState } 
 import { describeStructure, marketStructure } from "./structure.ts";
 import { buildEvidence } from "./copilot.ts";
 import { TradingContext } from "./policy.ts";
+import { publicCapabilities, publicHealth, publicIntelligence, seesOwnerData } from "./ownerdata.ts";
 
 const err = (code: string, message: string) => ({ error: { code, message } });
 /** A query timestamp normalised to the stored ISO-UTC form, or undefined if absent/invalid. */
@@ -43,17 +45,25 @@ const ReadBody = z.object({ ids: z.union([z.array(z.string().uuid()).min(1).max(
 export const PLANS = {
   early_access: {
     id: "early_access", name: "Early Access", price: null,
-    note: "Release 1 is in early access. No payment is collected and no billing provider is connected.",
-    includes: ["Trader workspace, watchlists and alerts centre", "TradeOS intelligence presentation (read-only)",
-      "AI Chat through Adorbis AI", "Charts when the market-data adapter is connected"],
+    note: "Breakout is free. No payment is collected and no billing provider is connected.",
+    includes: ["Daily market reading from NSE closing data", "War room, positions and risk limits", "Charts, watchlists, journal and alerts"],
   },
 } as const;
 
-type UniverseHit = Instrument & { lot_size: number | null; lot_size_as_of: string | null; source: "tradeos" | "sample" };
+type UniverseHit = Instrument & { lot_size: number | null; lot_size_as_of: string | null; source: "tradeos" | "nse" | "sample" };
+
+export type LoadedCandles =
+    | { source: "openalgo"; as_of: string; data_state: DataState; candles: { time: number; open: number; high: number; low: number; close: number; volume: number }[] }
+    | { source: "nse_eod"; as_of: string; data_state: DataState; candles: { time: number; open: number; high: number; low: number; close: number; volume: number }[] }
+    | { source: "demo"; note: string; data_state: DataState; candles: { time: number; open: number; high: number; low: number; close: number; volume: number }[] }
+    | { source: "unavailable"; reason: string; data_state: DataState };
 
 export function mountFeatures(api: Hono<AppEnv>, deps: {
   cfg: Config; store: Store; auth: ReturnType<typeof createAuth>; bridge: Bridge; alerts: AlertsPoller;
   marketdata: MarketData; integrations: Integrations; tradeos: TradeOS; gateway: Gateway;
+  /** Daily bars from NSE's own files, when this user may see them (market/service.ts). */
+  dailyBars?: (userId: string, symbol: string) => Extract<LoadedCandles, { source: "nse_eod" }> | null;
+  nativeInstruments?: (userId: string) => { symbol: string; name: string; lot: number | null }[];
 }) {
   const { cfg, store, auth, bridge, alerts, marketdata, integrations, tradeos, gateway } = deps;
 
@@ -80,13 +90,24 @@ export function mountFeatures(api: Hono<AppEnv>, deps: {
   });
 
   // --- TradeOS bridge feeds (read-only; each its own failure domain) ---------------
+  // WF-08 is the platform owner's own account; the other feeds lose their
+  // account-derived parts for everyone but administrators (ownerdata.ts).
   api.get("/intel/status", (c) => c.json({ bridge_enabled: bridge.enabled, v1_configured: tradeos.configured }));
   api.get("/intel/scanner", async (c) => c.json(await bridge.scanner()));
-  api.get("/intel/engines", async (c) => c.json(await bridge.intelligence()));
-  api.get("/intel/wf08", async (c) => c.json(await bridge.wf08()));
+  api.get("/intel/engines", async (c) => {
+    const f = await bridge.intelligence();
+    return c.json(seesOwnerData(c.get("user")) ? f : publicIntelligence(f));
+  });
+  api.get("/intel/wf08", auth.requireAdmin, async (c) => c.json(await bridge.wf08()));
   api.get("/intel/sentiment", async (c) => c.json(await bridge.sentiment()));
-  api.get("/intel/health", async (c) => c.json(await bridge.health()));
-  api.get("/intel/capabilities", async (c) => c.json(await readCapabilities(bridge, tradeos)));
+  api.get("/intel/health", async (c) => {
+    const h = await bridge.health();
+    return c.json(seesOwnerData(c.get("user")) ? h : publicHealth(h));
+  });
+  api.get("/intel/capabilities", async (c) => {
+    const r = await readCapabilities(bridge, tradeos);
+    return c.json(seesOwnerData(c.get("user")) ? r : publicCapabilities(r));
+  });
   api.get("/intel/universe", async (c) => c.json(await bridge.universe()));
   api.get("/intel/next-candle", async (c) => {
     const key = c.req.query("key") ?? "";
@@ -109,7 +130,9 @@ export function mountFeatures(api: Hono<AppEnv>, deps: {
     const q = (c.req.query("q") ?? "").trim().toUpperCase();
     const limit = Math.min(Number(c.req.query("limit") ?? 20) || 20, 50);
     const sample = searchCatalog(q, limit).results.map((i) => ({ ...i, lot_size: null, lot_size_as_of: null, source: "sample" as const }));
-    const uni = await universe();
+    const tu = await universe(), have = new Set(tu?.map((i) => i.symbol)), own = (deps.nativeInstruments?.(c.get("user").id) ?? []).filter((i) => !have.has(i.symbol))
+      .map((i): UniverseHit => ({ exchange: "NSE", symbol: i.symbol, name: i.name, kind: "equity", instrument_key: null, lot_size: i.lot, lot_size_as_of: null, source: "nse" }));
+    const uni = tu || own.length ? [...(tu ?? []), ...own] : null;
     if (!uni) return c.json({ source: "sample", universe: "unavailable", results: sample });
     const rank = (i: UniverseHit) => (i.symbol === q ? 0 : i.symbol.startsWith(q) ? 1 : i.symbol.includes(q) ? 2 : i.name.toUpperCase().includes(q) ? 3 : null);
     const merged = new Map<string, UniverseHit & { r: number }>();
@@ -119,10 +142,10 @@ export function mountFeatures(api: Hono<AppEnv>, deps: {
       const k = `${i.exchange}:${i.symbol}`;
       const prev = merged.get(k);
       // TradeOS universe wins for key/lot size; sample keeps the friendly name.
-      merged.set(k, prev ? { ...prev, ...(i.source === "tradeos" ? { instrument_key: i.instrument_key, lot_size: i.lot_size, lot_size_as_of: i.lot_size_as_of, source: "tradeos" } : {}), r: Math.min(prev.r, r) } : { ...i, r });
+      merged.set(k, prev ? { ...prev, ...(i.source === "tradeos" ? { instrument_key: i.instrument_key, lot_size: i.lot_size, lot_size_as_of: i.lot_size_as_of, source: "tradeos" } : i.source === "nse" ? { name: i.name, lot_size: i.lot_size, source: "nse" } : {}), r: Math.min(prev.r, r) } : { ...i, r });
     }
     const results = [...merged.values()].sort((a, b) => a.r - b.r || a.symbol.localeCompare(b.symbol)).slice(0, limit).map(({ r: _r, ...i }) => i);
-    return c.json({ source: "tradeos+sample", universe: "available", results });
+    return c.json({ source: tu ? "tradeos+sample" : "nse+sample", universe: "available", results });
   });
 
   api.get("/instruments/detail", async (c) => {
@@ -148,11 +171,10 @@ export function mountFeatures(api: Hono<AppEnv>, deps: {
    * the adapter when configured (a failure is UNAVAILABLE, never demo), demo
    * only when no source is configured and demo mode is on.
    */
-  type Loaded =
-    | { source: "openalgo"; as_of: string; data_state: DataState; candles: { time: number; open: number; high: number; low: number; close: number; volume: number }[] }
-    | { source: "demo"; note: string; data_state: DataState; candles: { time: number; open: number; high: number; low: number; close: number; volume: number }[] }
-    | { source: "unavailable"; reason: string; data_state: DataState };
+  type Loaded = LoadedCandles;
   async function loadCandles(userId: string, exchange: string, symbol: string, interval: MdInterval): Promise<Loaded> {
+    // Without a live connection, daily charts still work from NSE's own closing files.
+    const eod = interval === "day" && exchange === "NSE" ? deps.dailyBars?.(userId, symbol) ?? null : null;
     if (marketdata.configured) {
       const days = { "1minute": 3, "5minute": 7, "15minute": 15, "30minute": 30, "60minute": 60, day: 365 }[interval];
       // Calendar days in IST (the exchange's day), not UTC.
@@ -160,8 +182,9 @@ export function mountFeatures(api: Hono<AppEnv>, deps: {
       const nowMs = Date.now();
       const r = await marketdata.history(userId, { exchange, symbol, interval, from: istDate(nowMs - days * 86_400_000), to: istDate(nowMs) });
       if (r.state === "ok") return { source: "openalgo", as_of: r.data.as_of, data_state: candleState(exchange, interval, r.data.candles.at(-1)?.time ?? null), candles: r.data.candles };
-      return { source: "unavailable", reason: r.reason, data_state: unavailableState(r.reason) };
+      return eod ?? { source: "unavailable", reason: r.reason, data_state: unavailableState(r.reason) };
     }
+    if (eod) return eod;
     if (cfg.BREAKOUT_DEMO_DATA) {
       const d = demoCandles(symbol, interval);
       return { source: "demo", note: d.note, data_state: demoState(),
@@ -188,8 +211,8 @@ export function mountFeatures(api: Hono<AppEnv>, deps: {
     const r = await loadCandles(c.get("user").id, q.exchange, q.symbol, q.interval);
     if (r.source === "unavailable") return c.json(r, 503);
     const iso = r.candles.map((k) => ({ ...k, time: new Date(k.time * 1000).toISOString() }));
-    return c.json(r.source === "openalgo"
-      ? { source: "openalgo", interval: q.interval, as_of: r.as_of, data_state: r.data_state, candles: iso }
+    return c.json(r.source === "openalgo" || r.source === "nse_eod"
+      ? { source: r.source, interval: q.interval, as_of: r.as_of, data_state: r.data_state, candles: iso }
       : { source: "demo", interval: q.interval, note: r.note, data_state: r.data_state, candles: iso });
   });
 
@@ -202,7 +225,7 @@ export function mountFeatures(api: Hono<AppEnv>, deps: {
     const r = await loadCandles(c.get("user").id, q.exchange, q.symbol, q.interval);
     if (r.source === "unavailable") return c.json({ exchange: q.exchange, symbol: q.symbol, interval: q.interval, source: r.source, reason: r.reason, data_state: r.data_state, factual: false, structure: null, summary: null }, 200);
     const s = marketStructure(r.candles);
-    return c.json({ exchange: q.exchange, symbol: q.symbol, interval: q.interval, source: r.source, data_state: r.data_state, factual: r.source === "openalgo",
+    return c.json({ exchange: q.exchange, symbol: q.symbol, interval: q.interval, source: r.source, data_state: r.data_state, factual: r.source !== "demo",
       structure: s, summary: describeStructure(s),
       method: `Swing highs/lows (2 bars either side) and the prior ${s.levels.lookback}-bar range, computed by Breakout from the displayed candles. Chart aids, not TradeOS signals.` });
   });
@@ -234,7 +257,7 @@ export function mountFeatures(api: Hono<AppEnv>, deps: {
     if (store.countSavedAnalyses(user) >= MAX_SAVED) return c.json(err("limit", `You can keep up to ${MAX_SAVED} saved analyses. Delete older ones first.`), 409);
     // The snapshot is assembled here, from the same sources the workspace shows — never taken from the client.
     const [evidence, candles] = await Promise.all([
-      buildEvidence(ctx.data, { bridge, tradeos, marketdata, userId: user }),
+      buildEvidence(ctx.data, { bridge, tradeos, marketdata, userId: user, ownerView: seesOwnerData(c.get("user")) }),
       loadCandles(user, ctx.data.exchange, ctx.data.symbol, b.data.interval),
     ]);
     const s = candles.source === "unavailable" ? null : marketStructure(candles.candles);
@@ -292,7 +315,8 @@ export function mountFeatures(api: Hono<AppEnv>, deps: {
     });
   });
 
-  // --- alerts (TradeOS → ntfy → Breakout; acknowledgement is per user) -------------
+  const book = new Book(store);
+  // --- alerts (TradeOS → ntfy → Breakout), stored for one account and visible to it alone --------
   api.get("/alerts", (c) => {
     const minP = Number(c.req.query("min_priority") ?? 0);
     const rows = store.listAlerts(c.get("user").id, {
@@ -303,14 +327,19 @@ export function mountFeatures(api: Hono<AppEnv>, deps: {
       q: (c.req.query("q") ?? "").slice(0, 80) || undefined,
       minPriority: minP >= 1 && minP <= 5 ? minP : undefined,
     });
-    return c.json({ status: alerts.status(), alerts: rows.map((a) => ({ ...a, tags: JSON.parse(a.tags) as string[] })) });
+    book.markShown(c.get("user").id, rows.filter((a) => a.source === "breakout").map((a) => a.id));
+    return c.json({ status: alerts.statusFor(c.get("user").id), alerts: rows.map((a) => ({ ...a, tags: JSON.parse(a.tags) as string[] })) });
   });
   api.post("/alerts/ack", async (c) => {
     const body = AckBody.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json(err("bad_request", "ids (array) or \"all\" is required."), 400);
     return c.json({ acknowledged: store.acknowledgeAlerts(c.get("user").id, body.data.ids) });
   });
-  api.post("/alerts/refresh", async (c) => c.json({ status: await alerts.pollOnce() }));
+  api.post("/alerts/refresh", async (c) => {
+    const user = c.get("user").id;
+    if (alerts.ownerId() === user) await alerts.pollOnce();
+    return c.json({ status: alerts.statusFor(user) });
+  });
 
   // --- notifications (Breakout-generated) --------------------------------------------
   api.get("/notifications", (c) => c.json({ notifications: store.listNotifications(c.get("user").id) }));

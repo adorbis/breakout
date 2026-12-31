@@ -1,5 +1,6 @@
 // Conversation thread built from assistant-ui primitives (MIT,
 // https://github.com/assistant-ui/assistant-ui). Styling is Breakout's own.
+import { useNative } from "./native.ts";
 import type { FC } from "react";
 import {
   ThreadPrimitive, MessagePrimitive, ComposerPrimitive, ActionBarPrimitive, ErrorPrimitive,
@@ -38,13 +39,13 @@ const ToolCard: FC<ToolCallMessagePartProps> = ({ toolName, status, result }) =>
 
 type Custom = { model?: string; status?: "complete" | "aborted" | "error"; error?: string };
 
-const AssistantMeta: FC = () => {
+const AssistantMeta: FC = () => { const native = useNative();
   const custom = useAuiState((s) => s.message.metadata.custom) as Custom | undefined;
   const running = useAuiState((s) => s.message.status?.type === "running");
   return (
     <div className="msg-meta">
       {custom?.model && <span className="model-chip" title="Model that produced this answer">{custom.model}</span>}
-      <span className="ai-label" title="General AI analysis. Not a TradeOS decision.">AI analysis · not a TradeOS decision</span>
+      <span className="ai-label" title="AI analysis. It cannot set or change a verdict.">{native ? "AI explanation · the verdict comes from fixed rules" : "AI analysis · not a TradeOS decision"}</span>
       {!running && custom?.status === "aborted" && <span className="flag flag-warn">Interrupted — response incomplete</span>}
       {!running && custom?.status === "error" && (
         <span className="flag flag-err" role="alert">Response failed{custom.error ? ` — ${custom.error}` : ""}</span>
@@ -82,7 +83,15 @@ const AssistantMessage: FC = () => (
 );
 
 /** Starter questions that work with the evidence the server attaches; they fill the composer, they do not send. */
-const suggestionsFor = (symbol: string | null): string[] => symbol ? [
+const suggestionsFor = (symbol: string | null, native: boolean): string[] => native ? (symbol ? [
+  `Explain the current verdict for ${symbol} and which check decides it.`,
+  `What evidence is for and against ${symbol}, with data dates?`,
+  `Which price levels matter for ${symbol}, and why?`,
+] : [
+  "Summarise the market reading and what it is based on.",
+  "Which sectors are strongest and weakest, and how is that measured?",
+  "What data is missing right now, and what does that limit?",
+]) : symbol ? [
   `Explain what the evidence currently shows for ${symbol}, with sources and data times.`,
   `What evidence is missing or stale for ${symbol}, and what does that limit?`,
   `How does ${symbol}'s scanner row (if any) relate to the regime and sentiment readings?`,
@@ -93,21 +102,21 @@ const suggestionsFor = (symbol: string | null): string[] => symbol ? [
   "What does it mean when the scanner has no live scan in its 30-minute window?",
 ];
 
-const Empty: FC<{ symbol: string | null }> = ({ symbol }) => (
+const Empty: FC<{ symbol: string | null }> = ({ symbol }) => { const native = useNative(); return (
   <div className="empty">
     <h2>Trading Copilot</h2>
     <p>Ask about concepts, setups, risk and your trading process. Answers are general AI analysis, never a trade recommendation.</p>
     <p className="muted">
-      Each message carries the read-only TradeOS evidence shown in the evidence panel, with its freshness. Official TradeOS decisions and broker data are not connected.
+      {native ? "Each message carries the Breakout evidence shown in the evidence panel, with its date. The AI explains verdicts; it cannot set or change them." : "Each message carries the read-only TradeOS evidence shown in the evidence panel, with its freshness. Official TradeOS decisions and broker data are not connected."}
       {symbol ? "" : " Select an instrument above to give the Copilot context."}
     </p>
     <div className="suggestions" role="group" aria-label="Suggested questions">
-      {suggestionsFor(symbol).map((q) => (
+      {suggestionsFor(symbol, native).map((q) => (
         <ThreadPrimitive.Suggestion key={q} prompt={q} send={false} className="suggestion">{q}</ThreadPrimitive.Suggestion>
       ))}
     </div>
   </div>
-);
+); };
 
 export const Thread: FC<{ symbol: string | null; disabled: boolean; disabledReason?: string }> = ({ symbol, disabled, disabledReason }) => (
   <ThreadPrimitive.Root className="thread">

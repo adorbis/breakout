@@ -37,6 +37,13 @@ export interface IntegrationsReport {
   summary: { connected: number; degraded_or_stale: number; pending: number; unavailable_or_off: number };
 }
 
+export const summarize = (entries: IntegrationEntry[]): IntegrationsReport["summary"] => ({
+  connected: entries.filter((e) => e.state === "connected").length,
+  degraded_or_stale: entries.filter((e) => e.state === "degraded" || e.state === "stale").length,
+  pending: entries.filter((e) => e.state === "pending").length,
+  unavailable_or_off: entries.filter((e) => e.state === "unavailable" || e.state === "not_configured" || e.state === "not_implemented").length,
+});
+
 const PROBE_TTL_MS = 15_000;
 
 export interface Integrations {
@@ -244,13 +251,7 @@ export function createIntegrations(deps: {
         "The read-only market-data adapter is not configured on this server (MARKETDATA_ADAPTER_URL and its HMAC key). Charts show DEMO data only where demo mode is enabled; quotes are unavailable.", at));
     }
 
-    const summary = {
-      connected: entries.filter((e) => e.state === "connected").length,
-      degraded_or_stale: entries.filter((e) => e.state === "degraded" || e.state === "stale").length,
-      pending: entries.filter((e) => e.state === "pending").length,
-      unavailable_or_off: entries.filter((e) => e.state === "unavailable" || e.state === "not_configured" || e.state === "not_implemented").length,
-    };
-    const r: IntegrationsReport = { checked_at: at, entries, summary };
+    const r: IntegrationsReport = { checked_at: at, entries, summary: summarize(entries) };
     cache = { at: t, report: r };
     return r;
   }

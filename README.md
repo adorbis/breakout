@@ -1,21 +1,21 @@
 # Breakout
 
-**Trader-facing workspace | Release 1 (read-only + alerts), in development**
+**Free, open-source, self-hosted trading intelligence. Private owner-only beta.**
 
-Breakout is the trader-facing workspace around the existing TradeOS decision authority, OpenAlgo market/broker data, Collector research context and AI assistance.
+Breakout watches the market, finds and checks ideas, looks at what the trader is doing, and explains one careful conclusion. You run it on your own server, with your own AI keys, broker connection and market data. It never places an order.
 
-## Non-negotiable product boundaries
+> Breakout is the intelligence application. Adorbis AI is its preferred intelligence gateway. The user owns their models, credentials, broker connections and market-data access.
 
-- **TradeOS owns trading decisions** and existing safety gates.
-- **Release 1 is read-only broker/account access plus alerts.** No order placement, modification, cancellation or automated execution.
-- **OpenAlgo supplies** only capabilities confirmed in the deployed version and account permissions.
-- **Collector supplies** only sources actually available through its configured API, permissions and licences.
-- **AI Chat assists** with explanation and research; it cannot override TradeOS.
-- **Breakout orchestration** sequences and presents information; it does not become another trading decision engine.
+See [the architecture and plan](docs/architecture/BREAKOUT_ARCHITECTURE.md) for what works today and what does not.
 
-## Current branch
+## Product boundaries
 
-`feature/breakout-foundation` contains the Release 1 application (public site, trader terminal, backend, integration adapters) plus the attributed reference material it started from. It has not been deployed.
+- **Breakout's own fixed rules decide.** The deterministic risk and validation engine has the final word. AI explains and may not change a verdict.
+- **It works without any AI**, and no AI provider is compulsory.
+- **Manual trading only.** There is no code that places, changes or cancels an order.
+- **Open source does not include market data.** Each installation needs its own right to the prices it uses. A broker's data may not be shown to other people.
+- **No proven edge yet.** TAKE is locked. Results so far are research.
+- **No licence file yet.** The owner has still to choose one; until then the code is not open source in law.
 
 ## Trader application (Release 1)
 
@@ -31,7 +31,7 @@ BREAKOUT_E2E_CHROME=runtime/tooling/browsers/chromium_headless_shell-1194/chrome
 
 ## Trading Copilot (first module)
 
-`frontend/` (assistant-ui, React) and `backend/` (Hono, AI SDK v7, SQLite) form the Trading Copilot. It's a chat assistant powered by the Adorbis AI Gateway. All trading-system tools are disabled in this release. Each turn carries a server-assembled, read-only **TradeOS evidence** block (intelligence coverage, scanner and next-candle readings for the selected instrument, and a live quote only from the real market-data adapter), with freshness and state; the AI Chat view shows exactly what the model receives. Unavailable readings are passed as unavailable and must not be estimated. See [the architecture](docs/architecture/TRADING_COPILOT.md), [deployment and rollback](docs/deployment/COPILOT_DEPLOYMENT.md) and [dependencies](docs/THIRD_PARTY_DEPENDENCIES.md).
+`frontend/` (assistant-ui, React) and `backend/` (Hono, AI SDK v7, SQLite) form the Trading Copilot. It's a chat assistant that uses the Adorbis AI Gateway today; other providers are planned. All trading-system tools are disabled in this release. Each turn carries a server-assembled, read-only **TradeOS evidence** block (intelligence coverage, scanner and next-candle readings for the selected instrument, and a live quote only from the real market-data adapter), with freshness and state; the AI Chat view shows exactly what the model receives. Unavailable readings are passed as unavailable and must not be estimated. See [the architecture](docs/architecture/TRADING_COPILOT.md), [deployment and rollback](docs/deployment/COPILOT_DEPLOYMENT.md) and [dependencies](docs/THIRD_PARTY_DEPENDENCIES.md).
 
 ```bash
 PATH=/docker/breakout/runtime/tooling/node/bin:$PATH   # Node 22 for development; the host Node is unchanged

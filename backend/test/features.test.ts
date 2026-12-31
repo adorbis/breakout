@@ -106,10 +106,13 @@ test("F3 admin routes require the admin role; config report exposes booleans onl
   assert.ok(!JSON.stringify(users.body).includes("password"), "no hashes");
 });
 
-test("F4 alerts: ntfy poll stores once, 403 is reported (not 'no alerts'), acks are per user, watchlist mentions notify", async () => {
-  const t1 = store.findUserByName("trader1")!.id;
-  const wl = store.createWatchlist(randomUUID(), t1, "Alerts test");
-  store.addWatchlistItem(wl.id, t1, { exchange: "NSE", symbol: "SBIN", instrument_key: null, note: null });
+test("F4 alerts: ntfy poll stores once, 403 is reported (not 'no alerts'), the owner acknowledges, watchlist mentions notify the owner", async () => {
+  const t1 = store.findUserByName("boss")!.id;
+  // Another user watches the same symbol: the owner's alert must not reach them.
+  for (const u of [t1, store.findUserByName("trader1")!.id]) {
+    const wl = store.createWatchlist(randomUUID(), u, "Alerts test");
+    store.addWatchlistItem(wl.id, u, { exchange: "NSE", symbol: "SBIN", instrument_key: null, note: null });
+  }
   const lines = [
     { id: "a1", time: 1763100000, event: "message", topic: "breakout-alerts", title: "WATCH SBIN CE", message: "p=74 WATCH", priority: 3, tags: ["eyes"] },
     { id: "k1", time: 1763100001, event: "keepalive" },
@@ -121,7 +124,7 @@ test("F4 alerts: ntfy poll stores once, 403 is reported (not 'no alerts'), acks 
     assert.equal(init?.method, "GET");
     return status === 200 ? new Response(lines, { status: 200 }) : new Response('{"code":40301}', { status });
   };
-  const cfg = loadConfig({ BREAKOUT_PUBLIC_ORIGIN: ORIGIN, BREAKOUT_DB_PATH: ":memory:", NTFY_BASE_URL: "http://127.0.0.1:9001" });
+  const cfg = loadConfig({ BREAKOUT_PUBLIC_ORIGIN: ORIGIN, BREAKOUT_DB_PATH: ":memory:", NTFY_BASE_URL: "http://127.0.0.1:9001", NTFY_ALERT_OWNER: "boss" });
   status = 403;
   let poller = createAlertsPoller(cfg, store, fetchStub);
   let st = await poller.pollOnce();
@@ -141,8 +144,8 @@ test("F4 alerts: ntfy poll stores once, 403 is reported (not 'no alerts'), acks 
   assert.match(seenUrl, /since=a2$/, "cursor advances to the last message id");
 
   const { app } = makeApp({}, { alerts: poller });
-  const c1 = await login(app, "trader1", "trader1-password-123");
-  const c2 = await login(app, "boss", "boss-password-1234");
+  const c1 = await login(app, "boss", "boss-password-1234");       // the topic's owner
+  const c2 = await login(app, "trader1", "trader1-password-123");  // any other user
   let r = await call(app, "/alerts", { cookie: c1 });
   assert.equal(r.body.alerts.length, 2);
   assert.equal(r.body.alerts[0].id, "a2", "newest first");
@@ -156,13 +159,13 @@ test("F4 alerts: ntfy poll stores once, 403 is reported (not 'no alerts'), acks 
   assert.equal((await call(app, "/alerts?from=not-a-date", { cookie: c1 })).body.alerts.length, 2);
   assert.equal((await call(app, "/alerts/ack", { method: "POST", cookie: c1, body: { ids: ["a1"] } })).body.acknowledged, 1);
   assert.equal((await call(app, "/badges", { cookie: c1 })).body.alerts_unacknowledged, 1);
-  assert.equal((await call(app, "/badges", { cookie: c2 })).body.alerts_unacknowledged, 2, "acks are per user");
+  assert.equal((await call(app, "/badges", { cookie: c2 })).body.alerts_unacknowledged, 0, "another user has no alerts at all");
   assert.equal((await call(app, "/alerts?unacknowledged=1", { cookie: c1 })).body.alerts.length, 1);
 
   r = await call(app, "/notifications", { cookie: c1 });
   assert.equal(r.body.notifications.length, 1);
   assert.match(r.body.notifications[0].title, /SBIN/);
-  assert.equal((await call(app, "/notifications", { cookie: c2 })).body.notifications.length, 0, "only watchers are notified");
+  assert.equal((await call(app, "/notifications", { cookie: c2 })).body.notifications.length, 0, "only the topic's owner is notified");
   const nid = r.body.notifications[0].id;
   assert.equal((await call(app, "/notifications/read", { method: "POST", cookie: c1, body: { ids: [nid] } })).body.updated, 1);
   assert.equal((await call(app, "/badges", { cookie: c1 })).body.notifications_unread, 0);
@@ -172,10 +175,10 @@ test("F4 alerts: ntfy poll stores once, 403 is reported (not 'no alerts'), acks 
 });
 
 test("F4b notification settings: the watchlist switch and minimum priority gate the fan-out; preferences validate", async () => {
-  const u = store.findUserByName("trader1")!.id;
+  const u = store.findUserByName("boss")!.id;
   const wl = store.createWatchlist(randomUUID(), u, "Notify settings test");
   store.addWatchlistItem(wl.id, u, { exchange: "NSE", symbol: "TCS", instrument_key: null, note: null });
-  const cfg = loadConfig({ BREAKOUT_PUBLIC_ORIGIN: ORIGIN, BREAKOUT_DB_PATH: ":memory:", NTFY_BASE_URL: "http://127.0.0.1:9001" });
+  const cfg = loadConfig({ BREAKOUT_PUBLIC_ORIGIN: ORIGIN, BREAKOUT_DB_PATH: ":memory:", NTFY_BASE_URL: "http://127.0.0.1:9001", NTFY_ALERT_OWNER: "boss" });
   const feed = (id: string, priority: number) => (async () => new Response(JSON.stringify({ id, time: 1763200000, event: "message", title: `WATCH TCS ${id}`, message: "x", priority }), { status: 200 })) as typeof fetch;
   const count = () => store.listNotifications(u, 500).filter((n) => /TCS/.test(n.title)).length;
   const before = count();
